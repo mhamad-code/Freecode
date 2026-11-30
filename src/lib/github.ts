@@ -187,23 +187,26 @@ export interface PushOptions {
   branch: string;
   message: string;
   files: Record<string, string>;
+  /** Paths removed locally; sent as `sha: null` entries in the same tree. */
+  deletions?: string[];
 }
 
 /**
- * Writes every given file to a new commit on the branch, using the Git Data
- * API (blobs → tree with base_tree → commit → ref update). One commit, so a
- * failure never leaves a half-written tree on the branch.
+ * Writes the given files (and deletions) to a new commit on the branch, using
+ * the Git Data API (blobs → tree with base_tree → commit → ref update). One
+ * commit, so a failure never leaves a half-written tree on the branch.
  */
 export async function pushFiles(
   fetchImpl: FetchLike,
   token: string,
-  { owner, repo, branch, message, files }: PushOptions,
+  { owner, repo, branch, message, files, deletions = [] }: PushOptions,
 ): Promise<PushResult> {
   const paths = Object.keys(files).filter((p) => !p.startsWith('.freecode/'));
-  if (!paths.length) throw new GitHubError('There are no text files to push.', 400);
+  const removed = deletions.filter((p) => !p.startsWith('.freecode/'));
+  if (!paths.length && !removed.length) throw new GitHubError('There are no changes to push.', 400);
   const head = await getBranchHead(fetchImpl, token, owner, repo, branch);
 
-  const tree: { path: string; mode: '100644'; type: 'blob'; sha: string }[] = [];
+  const tree: { path: string; mode: '100644'; type: 'blob'; sha: string | null }[] = [];
   for (const path of paths) {
     const blob = await request<{ sha: string }>(fetchImpl, token, `/repos/${owner}/${repo}/git/blobs`, {
       method: 'POST',
@@ -211,6 +214,7 @@ export async function pushFiles(
     });
     tree.push({ path, mode: '100644', type: 'blob', sha: blob.sha });
   }
+  for (const path of removed) tree.push({ path, mode: '100644', type: 'blob', sha: null });
 
   const newTree = await request<{ sha: string }>(fetchImpl, token, `/repos/${owner}/${repo}/git/trees`, {
     method: 'POST',
@@ -231,3 +235,120 @@ export async function pushFiles(
   });
   return { commitSha: commit.sha, commitUrl: commit.html_url, branch };
 }
+
+/**
+ * Same sequence as `pushFiles`, with the full file map already filtered to the
+ * files that differ from the remote branch. Deletions travel in the same tree.
+ */
+export async function pushChanges(
+  fetchImpl: FetchLike,
+  token: string,
+  options: PushOptions,
+): Promise<PushResult> {
+  return pushFiles(fetchImpl, token, options);
+}
+
+export interface RemoteFiles {
+  files: Record<string, string>;
+  /** Files left out because they are binary or larger than the import cap. */
+  skipped: string[];
+}
+
+const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
+
+function decodeBase64(content: string): Uint8Array {
+  const raw = atob(content.replace(/\n/g, ''));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Downloads every text blob of a branch. Binary blobs (a NUL byte) and files
+ * beyond the cap are reported instead of being decoded into broken text.
+ */
+export async function fetchRemoteFiles(
+  fetchImpl: FetchLike,
+  token: string,
+  owner: string,
+  repo: string,
+  branch: string,
+): Promise<RemoteFiles> {
+  const blobs = await getRemoteBlobs(fetchImpl, token, owner, repo, branch);
+  const files: Record<string, string> = {};
+  const skipped: string[] = [];
+  const decoder = new TextDecoder();
+  const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|icns|pdf|zip|gz|tgz|tar|woff2?|ttf|otf|eot|mp[34]|mov|webm|wav|wasm|so|dll|exe|bin)$/i;
+  const queue = Object.entries(blobs).filter(([path]) => {
+    if (path.startsWith('.freecode/')) return false;
+    if (BINARY.test(path)) {
+      skipped.push(path);
+      return false;
+    }
+    return true;
+  });
+  let total = 0;
+  // Six parallel blob requests keep a real repository import within seconds.
+  const worker = async () => {
+    for (;;) {
+      const next = queue.shift();
+      if (!next) return;
+      const [path, sha] = next;
+      const blob = await request<{ content: string; encoding: string; size: number }>(
+        fetchImpl,
+        token,
+        `/repos/${owner}/${repo}/git/blobs/${sha}`,
+      );
+      if (blob.encoding !== 'base64') {
+        skipped.push(path);
+        continue;
+      }
+      const bytes = decodeBase64(blob.content);
+      if (bytes.includes(0) || blob.size > MAX_IMPORT_BYTES || total + bytes.length > MAX_IMPORT_BYTES * 6) {
+        skipped.push(path);
+        continue;
+      }
+      total += bytes.length;
+      files[path] = decoder.decode(bytes);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+  return { files, skipped };
+}
+
+/** Creates a branch on GitHub at an existing sha (idempotent when it exists). */
+export async function createRemoteBranch(
+  fetchImpl: FetchLike,
+  token: string,
+  owner: string,
+  repo: string,
+  branch: string,
+  sha: string,
+): Promise<void> {
+  await request(fetchImpl, token, `/repos/${owner}/${repo}/git/refs`, {
+    method: 'POST',
+    body: JSON.stringify({ ref: `refs/heads/${branch}`, sha }),
+  });
+}
+
+export interface PullRequest {
+  number: number;
+  html_url: string;
+  title: string;
+  state: string;
+}
+
+/** Opens a real pull request; GitHub refuses when there is nothing to compare. */
+export function createPullRequest(
+  fetchImpl: FetchLike,
+  token: string,
+  owner: string,
+  repo: string,
+  input: { title: string; head: string; base: string; body?: string },
+): Promise<PullRequest> {
+  return request<PullRequest>(fetchImpl, token, `/repos/${owner}/${repo}/pulls`, {
+    method: 'POST',
+    body: JSON.stringify({ ...input, head: input.head, base: input.base }),
+  });
+}
+

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getViewer, listRepos } from '../github';
+import { fetchRemoteFiles, getViewer, listRepos } from '../github';
 
 /**
  * Read-only check against the real API. It runs only when a token is supplied:
@@ -16,4 +16,11 @@ describe.skipIf(!token)('github live', () => {
     expect(repos.length).toBeGreaterThan(0);
     expect(repos[0].full_name).toContain('/');
   }, 20000);
+
+  it('downloads a branch’s text files through the Git Data API', async () => {
+    const remote = await fetchRemoteFiles(fetch, token, 'mhamad-code', 'Freecode', 'main');
+    expect(Object.keys(remote.files).length).toBeGreaterThan(5);
+    expect(remote.files['index.html']).toContain('<div id="root">');
+    expect(remote.files['package.json']).toContain('"name": "freecode"');
+  }, 30000);
 });

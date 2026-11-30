@@ -55,8 +55,10 @@ UI (React) ──► store.send ──► lib/agentClient.local.ts ──► eng
 | `src/runtime/terminal.ts` | Bridges an xterm surface to `container.spawn('jsh')`: input, output stream and resize. |
 | `src/runtime/previewServer.ts` / `preview.ts` | The static server written into `.freecode/preview-server.cjs` and the runner that waits for the `server-ready` event on port 5173. |
 | `src/runtime/state.ts` / `index.ts` | External store for boot/preview state and the public runtime facade used by the panels. |
-| `src/lib/github.ts` | GitHub REST client with an injected `fetch`: viewer, repos, branches, branch head/tree, blob ids, remote diff, and an atomic commit (blobs → tree with `base_tree` → commit → ref update). |
-| `src/lib/githubAuth.ts` | The PAT for the current tab (`sessionStorage`, never in the profile) and the `owner/repo/branch` target (`localStorage`), exposed with `useSyncExternalStore` hooks. |
+| `src/lib/github.ts` | GitHub REST client with an injected `fetch`: viewer, repos, branches, branch head/tree, blob ids, remote diff, a branch import (parallel text blobs, binaries skipped), and an atomic commit of only the changed files and deletions (blobs → tree with `base_tree` → commit → ref update), plus branch creation and pull requests. |
+| `src/lib/localGit.ts` | Content-addressed local git: real blob/tree/commit ids, per-branch refs, HEAD/working/index status, branch trees and ahead counts. |
+| `src/lib/diff.ts` | LCS line diff with context-merged hunks, selective `applyHunks` for accept/reject, stats and a `git diff`-style patch for the agent. |
+| `src/lib/githubAuth.ts` | The PAT for the current tab (`sessionStorage`, never in the profile), an optional encrypted copy in the vault for "remember this token", and the `owner/repo/branch` target (`localStorage`), exposed with `useSyncExternalStore` hooks. |
 
 ## Provider contract
 

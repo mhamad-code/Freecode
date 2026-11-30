@@ -1,5 +1,6 @@
 import { openProfileDb, type KeyValueDB } from '../storage/db';
 import type { FileNode, Session } from './types';
+import type { GitRepo } from './localGit';
 import {
   exportCheckpoints,
   restoreCheckpoints,
@@ -23,6 +24,10 @@ export interface ProfileSnapshot {
   fileContents: Record<string, string>;
   binaryFiles?: Record<string, { size: number; type: string; data: string }>;
   checkpoints: Checkpoint[];
+  /** The local git object store, so commits and branches survive a reload. */
+  gitRepo?: GitRepo;
+  gitIndex?: Record<string, string | null>;
+  gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
 }
 
 export interface SnapshotSource {
@@ -31,6 +36,9 @@ export interface SnapshotSource {
   files: FileNode[];
   fileContents: Record<string, string>;
   binaryFiles?: Record<string, { size: number; type: string; data: string }>;
+  gitRepo?: GitRepo;
+  gitIndex?: Record<string, string | null>;
+  gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
 }
 
 export function buildSnapshot(source: SnapshotSource): ProfileSnapshot {
@@ -43,6 +51,9 @@ export function buildSnapshot(source: SnapshotSource): ProfileSnapshot {
     fileContents: source.fileContents,
     binaryFiles: source.binaryFiles,
     checkpoints: exportCheckpoints(),
+    gitRepo: source.gitRepo,
+    gitIndex: source.gitIndex,
+    gitHunkState: source.gitHunkState,
   };
 }
 
@@ -93,6 +104,8 @@ export function isProfileSnapshot(value: unknown): value is ProfileSnapshot {
   if (!Array.isArray(value.sessions) || !value.sessions.every(isSession)) return false;
   if (value.fileContents !== undefined && !isRecord(value.fileContents)) return false;
   if (value.files !== undefined && !Array.isArray(value.files)) return false;
+  if (value.gitRepo !== undefined && !isRecord(value.gitRepo)) return false;
+  if (value.gitIndex !== undefined && !isRecord(value.gitIndex)) return false;
   return true;
 }
 
@@ -116,6 +129,11 @@ export async function loadProfile(db: KeyValueDB): Promise<ProfileSnapshot | und
     checkpoints: Array.isArray(stored.checkpoints)
       ? stored.checkpoints.filter(isCheckpoint)
       : [],
+    gitRepo: isRecord(stored.gitRepo) ? (stored.gitRepo as unknown as GitRepo) : undefined,
+    gitIndex: isRecord(stored.gitIndex) ? (stored.gitIndex as Record<string, string | null>) : undefined,
+    gitHunkState: isRecord(stored.gitHunkState)
+      ? (stored.gitHunkState as Record<string, Record<string, 'accepted' | 'rejected'>>)
+      : undefined,
   };
 }
 
@@ -127,6 +145,9 @@ export interface SnapshotPayload {
   binaryFiles?: Record<string, { size: number; type: string; data: string }>;
   checkpoints?: Checkpoint[];
   settings?: Partial<Settings>;
+  gitRepo?: GitRepo;
+  gitIndex?: Record<string, string | null>;
+  gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
 }
 
 /** Applies a snapshot (from this device or an imported archive) to the store. */
@@ -141,6 +162,9 @@ export function applySnapshot(payload: SnapshotPayload): void {
     fileContents: payload.fileContents,
     binaryFiles: payload.binaryFiles,
     settings: payload.settings,
+    gitRepo: payload.gitRepo,
+    gitIndex: payload.gitIndex,
+    gitHunkState: payload.gitHunkState,
   });
 }
 

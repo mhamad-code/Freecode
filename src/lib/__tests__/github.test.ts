@@ -4,8 +4,11 @@ import {
   blobSha,
   diffAgainstRemote,
   getRemoteBlobs,
+  createPullRequest,
+  fetchRemoteFiles,
   getViewer,
   listRepos,
+  pushChanges,
   pushFiles,
   type FetchLike,
 } from '../github';
@@ -110,6 +113,75 @@ describe('github client', () => {
         message: 'm',
         files: { '.freecode/x': 'only hidden' },
       }),
-    ).rejects.toThrow('no text files');
+    ).rejects.toThrow('no changes to push');
+  });
+
+  it('pushes only the changed files and sends deletions in the same tree', async () => {
+    const bodies: any[] = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (init?.body) bodies.push(JSON.parse(String(init.body)));
+      if (url.endsWith('/git/ref/heads/main')) return json({ object: { sha: 'c1' } });
+      if (url.endsWith('/git/commits/c1')) return json({ tree: { sha: 't1' } });
+      if (url.endsWith('/git/blobs')) return json({ sha: 'b_new' });
+      if (url.endsWith('/git/trees')) return json({ sha: 't_new' });
+      if (url.endsWith('/git/commits')) return json({ sha: 'c_new', html_url: 'u' });
+      if (url.endsWith('/git/ref/heads/feature')) return json({ object: { sha: 'c1' } });
+      if (url.endsWith('/git/refs/heads/feature')) return json({});
+      throw new Error(`unexpected ${url}`);
+    };
+    await pushChanges(fetchImpl, 't', {
+      owner: 'me',
+      repo: 'repo',
+      branch: 'feature',
+      message: 'only changed',
+      files: { 'src/b.ts': 'two' },
+      deletions: ['old.txt'],
+    });
+    expect(bodies[1]).toMatchObject({
+      base_tree: 't1',
+      tree: [
+        { path: 'src/b.ts', sha: 'b_new' },
+        { path: 'old.txt', sha: null },
+      ],
+    });
+  });
+
+  it('downloads text blobs and skips binaries', async () => {
+    const fetchImpl: FetchLike = async (url) => {
+      if (url.endsWith('/git/ref/heads/main')) return json({ object: { sha: 'c1' } });
+      if (url.endsWith('/git/commits/c1')) return json({ tree: { sha: 't1' } });
+      if (url.endsWith('/git/trees/t1?recursive=1'))
+        return json({
+          truncated: false,
+          tree: [
+            { path: 'a.txt', mode: '100644', type: 'blob', sha: 'b1' },
+            { path: 'logo.png', mode: '100644', type: 'blob', sha: 'b2' },
+          ],
+        });
+      if (url.endsWith('/git/blobs/b1'))
+        return json({ content: btoa('hello\n'), encoding: 'base64', size: 6 });
+      if (url.endsWith('/git/blobs/b2'))
+        return json({ content: btoa('\u0000PNG'), encoding: 'base64', size: 4 });
+      throw new Error(`unexpected ${url}`);
+    };
+    expect(await fetchRemoteFiles(fetchImpl, 't', 'me', 'repo', 'main')).toEqual({
+      files: { 'a.txt': 'hello\n' },
+      skipped: ['logo.png'],
+    });
+  });
+
+  it('opens a pull request', async () => {
+    let body: any = null;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      body = JSON.parse(String(init?.body));
+      return json({ number: 3, html_url: 'https://github.com/me/repo/pull/3', title: 't', state: 'open' });
+    };
+    const pr = await createPullRequest(fetchImpl, 't', 'me', 'repo', {
+      title: 'Add feature',
+      head: 'feature',
+      base: 'main',
+    });
+    expect(pr.number).toBe(3);
+    expect(body).toEqual({ title: 'Add feature', head: 'feature', base: 'main' });
   });
 });

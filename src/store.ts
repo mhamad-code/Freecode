@@ -41,6 +41,17 @@ import {
 } from './lib/checkpoints';
 import { findNode, insertDir, insertFile, removeAt, renameAt, subtreePaths } from './lib/fileTree';
 import { uniquePath } from './lib/pathValidation';
+import { applyHunks, diffHunks, diffStats } from './lib/diff';
+import {
+  aheadCount,
+  branchContents,
+  branchLog,
+  commitFiles,
+  emptyRepo,
+  headContents,
+  isDirty,
+  type GitRepo,
+} from './lib/localGit';
 
 export type UploadEntry =
   | { path: string; text: string; size: number }
@@ -140,6 +151,79 @@ const lastAssistant = (s: Session) => {
   return undefined;
 };
 
+/**
+ * The Changes panel is a view of three real things: the HEAD tree, the staged
+ * index and the working files. Every mutation recomputes it from those, so the
+ * panel can never drift from what a commit would write.
+ */
+function computeGit(
+  repo: GitRepo,
+  index: Record<string, string | null>,
+  contents: Record<string, string>,
+  hunkState: Record<string, Record<string, 'accepted' | 'rejected'>>,
+): GitState {
+  const head = headContents(repo);
+  const paths = new Set([...Object.keys(head), ...Object.keys(contents), ...Object.keys(index)]);
+  const files: ChangedFile[] = [];
+  for (const path of [...paths].sort()) {
+    if (path.startsWith('.freecode/')) continue;
+    const before = head[path];
+    const after = contents[path];
+    const stagedEntry = index[path];
+    const staged = stagedEntry !== undefined && (stagedEntry ?? undefined) !== before;
+    if (before === after && !staged) continue;
+    const status: ChangedFile['status'] =
+      before === undefined ? 'A' : after === undefined ? 'D' : 'M';
+    const working = after ?? (typeof stagedEntry === 'string' ? stagedEntry : '');
+    const hunks = diffHunks(before ?? '', working).map((hunk) => ({
+      ...hunk,
+      state:
+        after !== undefined && stagedEntry === after
+          ? ('accepted' as const)
+          : hunkState[path]?.[hunk.id] ?? ('pending' as const),
+    }));
+    const stats = diffStats(hunks);
+    files.push({ path, status, additions: stats.additions, deletions: stats.deletions, staged, hunks });
+  }
+  return {
+    branch: repo.branch,
+    ahead: aheadCount(repo),
+    behind: 0,
+    files,
+    commits: branchLog(repo).map((commit) => ({
+      hash: commit.sha.slice(0, 7),
+      message: commit.message,
+      author: commit.author,
+      at: commit.at,
+    })),
+    branches: Object.keys(repo.branches)
+      .sort()
+      .map((name) => ({
+        name,
+        current: name === repo.branch,
+        ahead: name === repo.branch ? aheadCount(repo) : 0,
+        behind: 0,
+      })),
+  };
+}
+
+/** Recomputes the Changes view after the working files move. */
+const gitFor = (s: AppStore, contents: Record<string, string>) =>
+  computeGit(s.gitRepo, s.gitIndex, contents, s.gitHunkState);
+
+/** Writes a checkout's tree into the runtime and the agent's project FS. */
+function applyWorkingTree(
+  state: { fileContents: Record<string, string>; activeSessionId: string },
+  contents: Record<string, string>,
+): void {
+  const removed = Object.keys(state.fileContents).filter((path) => contents[path] === undefined);
+  for (const path of removed) void removeFile(path);
+  if (removed.length) void removeProjectFiles(state.activeSessionId, removed);
+  for (const [path, text] of Object.entries(contents)) {
+    if (state.fileContents[path] !== text) void syncFile(path, text);
+  }
+}
+
 interface AppStore {
   themeId: string;
   lang: Lang;
@@ -157,6 +241,9 @@ interface AppStore {
     fileContents?: Record<string, string>;
     binaryFiles?: Record<string, { size: number; type: string; data: string }>;
     settings?: Partial<Settings>;
+    gitRepo?: GitRepo;
+    gitIndex?: Record<string, string | null>;
+    gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
   }) => void;
 
   mode: 'code' | 'chat';
@@ -229,12 +316,29 @@ interface AppStore {
   logFs: (op: string, path: string) => void;
 
   git: GitState;
-  toggleStage: (path: string) => void;
+  /** Object store of the local repository (blobs, trees, commits). */
+  gitRepo: GitRepo;
+  /** Staged content per path; `null` means a staged deletion. */
+  gitIndex: Record<string, string | null>;
+  /** Per-file hunk decisions, keyed by the diff hunk id. */
+  gitHunkState: Record<string, Record<string, 'accepted' | 'rejected'>>;
+  stageFile: (path: string) => void;
+  unstageFile: (path: string) => void;
   stageAll: (v: boolean) => void;
-  resolveHunk: (path: string, hunkId: string, state: 'accepted' | 'rejected') => void;
+  acceptHunk: (path: string, hunkId: string) => void;
+  rejectHunk: (path: string, hunkId: string) => void;
   acceptAll: () => void;
-  commit: (msg: string) => void;
+  discardPath: (path: string) => void;
+  /** Commits the staged changes and returns the real commit sha. */
+  commitLocal: (msg: string) => Promise<string | null>;
+  createBranch: (name: string) => void;
   checkout: (branch: string) => void;
+  deleteBranch: (name: string) => void;
+  /** Replaces the working tree with a remote branch (import or pull). */
+  applyRemote: (
+    files: Record<string, string>,
+    meta: { owner: string; repo: string; branch: string; sha: string; mode: 'import' | 'pull' },
+  ) => Promise<void>;
 
   integrations: Integration[];
   connectIntegration: (id: string, account: string) => void;
@@ -313,11 +417,18 @@ export const useStore = create<AppStore>((set, get) => ({
         payload.activeSessionId && payload.sessions.some((x) => x.id === payload.activeSessionId)
           ? payload.activeSessionId
           : payload.sessions[0].id;
+      const gitRepo = payload.gitRepo ?? s.gitRepo;
+      const gitIndex = payload.gitIndex ?? {};
+      const gitHunkState = payload.gitHunkState ?? {};
       return {
         sessions: payload.sessions,
         activeSessionId: active,
         settings: payload.settings ? { ...s.settings, ...payload.settings } : s.settings,
         binaryFiles: payload.binaryFiles ?? s.binaryFiles,
+        gitRepo,
+        gitIndex,
+        gitHunkState,
+        git: computeGit(gitRepo, gitIndex, payload.fileContents ?? s.fileContents, gitHunkState),
         ...(payload.fileContents
           ? {
               fileContents: payload.fileContents,
@@ -341,6 +452,9 @@ export const useStore = create<AppStore>((set, get) => ({
       fsLog: [],
       openFilePath: null,
       git: EMPTY_GIT,
+      gitRepo: emptyRepo(),
+      gitIndex: {},
+      gitHunkState: {},
       integrations: INTEGRATION_CATALOG,
       skills: [],
       mcp: [],
@@ -620,12 +734,16 @@ export const useStore = create<AppStore>((set, get) => ({
     if (findNode(get().files, path)) return;
     const contents = get().fileContents[path] ?? '';
     void syncFile(path, contents);
-    set((s) => ({
-      files: insertFile(s.files, path, 'A'),
-      fileContents: { ...s.fileContents, [path]: contents },
-      openFilePath: path,
-      fsLog: pushLog(s.fsLog, 'create', path),
-    }));
+    set((s) => {
+      const next = { ...s.fileContents, [path]: contents };
+      return {
+        files: insertFile(s.files, path, 'A'),
+        fileContents: next,
+        openFilePath: path,
+        fsLog: pushLog(s.fsLog, 'create', path),
+        git: gitFor(s, next),
+      };
+    });
   },
   createFolder: (path) => {
     if (findNode(get().files, path)) return;
@@ -653,7 +771,7 @@ export const useStore = create<AppStore>((set, get) => ({
         log = pushLog(log, 'upload', entry.path);
         if ('text' in entry) void syncFile(entry.path, entry.text);
       }
-      return { files: tree, fileContents: contents, binaryFiles: binary, fsLog: log };
+      return { files: tree, fileContents: contents, binaryFiles: binary, fsLog: log, git: gitFor(s, contents) };
     });
   },
   renamePath: (from, to) => {
@@ -697,6 +815,7 @@ export const useStore = create<AppStore>((set, get) => ({
           : tab,
       ),
       fsLog: pushLog(s.fsLog, 'rename', `${from} → ${to}`),
+      git: gitFor(s, contents),
     }));
   },
   duplicatePath: (path) => {
@@ -747,6 +866,7 @@ export const useStore = create<AppStore>((set, get) => ({
         (tab) => !(tab.kind === 'editor' && tab.path && (tab.path === path || tab.path.startsWith(prefix))),
       ),
       fsLog: pushLog(s.fsLog, 'delete', path),
+      git: gitFor(s, contents),
     }));
   },
   saveFile: (path, content) =>
@@ -760,10 +880,12 @@ export const useStore = create<AppStore>((set, get) => ({
               : n,
         );
       void syncFile(path, content);
+      const contents = { ...s.fileContents, [path]: content };
       return {
-        fileContents: { ...s.fileContents, [path]: content },
+        fileContents: contents,
         files: walk(s.files),
         fsLog: pushLog(s.fsLog, 'save', path),
+        git: gitFor(s, contents),
       };
     }),
 
@@ -790,9 +912,11 @@ export const useStore = create<AppStore>((set, get) => ({
       if (s.fileContents[path] === contents) return {};
       void syncFile(path, contents);
       const known = s.fileContents[path] !== undefined;
+      const next = { ...s.fileContents, [path]: contents };
       return {
-        fileContents: { ...s.fileContents, [path]: contents },
+        fileContents: next,
         files: known ? insertPath(s.files, path, 'M') : insertPath(s.files, path, 'A'),
+        git: gitFor(s, next),
       };
     }),
 
@@ -851,7 +975,7 @@ export const useStore = create<AppStore>((set, get) => ({
       return {
         sessions,
         ...(codeRestored
-          ? { files: treeFromContents(files), fileContents: { ...files } }
+          ? { files: treeFromContents(files), fileContents: { ...files }, git: gitFor(s, files) }
           : {}),
       };
     });
@@ -863,49 +987,201 @@ export const useStore = create<AppStore>((set, get) => ({
   },
 
   git: EMPTY_GIT,
-  toggleStage: (path) =>
-    set((s) => ({
-      git: { ...s.git, files: s.git.files.map((f) => (f.path === path ? { ...f, staged: !f.staged } : f)) },
-    })),
-  stageAll: (v) => set((s) => ({ git: { ...s.git, files: s.git.files.map((f) => ({ ...f, staged: v })) } })),
-  resolveHunk: (path, hunkId, state) =>
-    set((s) => ({
-      git: {
-        ...s.git,
-        files: s.git.files.map((f) =>
-          f.path === path ? { ...f, hunks: f.hunks.map((h) => (h.id === hunkId ? { ...h, state } : h)) } : f,
-        ),
-      },
-    })),
-  acceptAll: () =>
-    set((s) => ({
-      git: { ...s.git, files: s.git.files.map((f) => ({ ...f, hunks: f.hunks.map((h) => ({ ...h, state: 'accepted' as const })) })) },
-    })),
-  commit: (msg) => {
-    const st = get();
-    const staged = st.git.files.filter((f) => f.staged);
-    if (!staged.length || !msg.trim()) return;
-    const hash = Math.random().toString(16).slice(2, 9);
-    set((s) => ({
-      git: {
-        ...s.git,
-        ahead: s.git.ahead + 1,
-        files: s.git.files.filter((f) => !f.staged),
-        commits: [{ hash, message: msg.trim(), author: 'You', at: Date.now() }, ...s.git.commits],
-      },
-    }));
-    get().toast(`Saved local snapshot ${hash}`, 'Undo', () => {
-      set((s) => ({ git: { ...s.git, files: [...staged, ...s.git.files], commits: s.git.commits.slice(1), ahead: Math.max(0, s.git.ahead - 1) } }));
+  gitRepo: emptyRepo(),
+  gitIndex: {},
+  gitHunkState: {},
+  stageFile: (path) =>
+    set((s) => {
+      const entry = s.fileContents[path] === undefined ? null : s.fileContents[path];
+      const index = { ...s.gitIndex, [path]: entry };
+      const states = { ...s.gitHunkState, [path]: {} };
+      return { gitIndex: index, gitHunkState: states, git: computeGit(s.gitRepo, index, s.fileContents, states) };
+    }),
+  unstageFile: (path) =>
+    set((s) => {
+      const index = { ...s.gitIndex };
+      delete index[path];
+      const states = { ...s.gitHunkState };
+      delete states[path];
+      return { gitIndex: index, gitHunkState: states, git: computeGit(s.gitRepo, index, s.fileContents, states) };
+    }),
+  stageAll: (v) =>
+    set((s) => {
+      if (!v) {
+        return { gitIndex: {}, gitHunkState: {}, git: computeGit(s.gitRepo, {}, s.fileContents, {}) };
+      }
+      const index: Record<string, string | null> = {};
+      for (const file of s.git.files) {
+        index[file.path] = file.status === 'D' ? null : s.fileContents[file.path] ?? '';
+      }
+      return { gitIndex: index, gitHunkState: {}, git: computeGit(s.gitRepo, index, s.fileContents, {}) };
+    }),
+  acceptHunk: (path, hunkId) =>
+    set((s) => {
+      const head = headContents(s.gitRepo)[path] ?? '';
+      const working = s.fileContents[path] ?? '';
+      const hunks = diffHunks(head, working);
+      const accepted = new Set(
+        Object.entries(s.gitHunkState[path] ?? {})
+          .filter(([, value]) => value === 'accepted')
+          .map(([key]) => key),
+      );
+      accepted.add(hunkId);
+      const staged = applyHunks(head, hunks, (hunk) => accepted.has(hunk.id));
+      const index = { ...s.gitIndex };
+      if (staged === head) delete index[path];
+      else index[path] = staged;
+      const states = {
+        ...s.gitHunkState,
+        [path]: { ...(s.gitHunkState[path] ?? {}), [hunkId]: 'accepted' as const },
+      };
+      return { gitIndex: index, gitHunkState: states, git: computeGit(s.gitRepo, index, s.fileContents, states) };
+    }),
+  rejectHunk: (path, hunkId) => {
+    const s = get();
+    const head = headContents(s.gitRepo)[path] ?? '';
+    const working = s.fileContents[path] ?? '';
+    const hunks = diffHunks(head, working);
+    const previous = s.gitHunkState[path] ?? {};
+    const rejected = new Set(
+      Object.entries(previous)
+        .filter(([, value]) => value === 'rejected')
+        .map(([key]) => key),
+    );
+    rejected.add(hunkId);
+    const accepted = new Set(
+      Object.entries(previous)
+        .filter(([, value]) => value === 'accepted')
+        .map(([key]) => key),
+    );
+    // Rejecting a hunk puts the HEAD lines back in the working file.
+    const nextWorking = applyHunks(head, hunks, (hunk) => !rejected.has(hunk.id));
+    const contents = { ...s.fileContents, [path]: nextWorking };
+    void syncFile(path, nextWorking);
+    const index = { ...s.gitIndex };
+    const staged = applyHunks(head, hunks, (hunk) => accepted.has(hunk.id));
+    if (staged === head) delete index[path];
+    else index[path] = staged;
+    const states = { ...s.gitHunkState, [path]: { ...previous, [hunkId]: 'rejected' as const } };
+    set({
+      fileContents: contents,
+      gitIndex: index,
+      gitHunkState: states,
+      git: computeGit(s.gitRepo, index, contents, states),
     });
   },
-  checkout: (branch) =>
-    set((s) => ({
-      git: {
-        ...s.git,
-        branch,
-        branches: s.git.branches.map((b) => ({ ...b, current: b.name === branch })),
-      },
-    })),
+  acceptAll: () =>
+    set((s) => {
+      const index: Record<string, string | null> = { ...s.gitIndex };
+      const states: Record<string, Record<string, 'accepted' | 'rejected'>> = { ...s.gitHunkState };
+      for (const file of s.git.files) {
+        index[file.path] = file.status === 'D' ? null : s.fileContents[file.path] ?? '';
+        states[file.path] = {};
+      }
+      return { gitIndex: index, gitHunkState: states, git: computeGit(s.gitRepo, index, s.fileContents, states) };
+    }),
+  discardPath: (path) => {
+    const s = get();
+    const head = headContents(s.gitRepo);
+    const content = head[path];
+    const contents = { ...s.fileContents };
+    let tree = s.files;
+    if (content === undefined) {
+      delete contents[path];
+      tree = removeAt(tree, path);
+      void removeFile(path);
+      void removeProjectFiles(s.activeSessionId, [path]);
+    } else {
+      contents[path] = content;
+      tree = insertFile(tree, path, 'M');
+      void syncFile(path, content);
+    }
+    const index = { ...s.gitIndex };
+    delete index[path];
+    const states = { ...s.gitHunkState };
+    delete states[path];
+    set({ files: tree, fileContents: contents, gitIndex: index, gitHunkState: states, git: computeGit(s.gitRepo, index, contents, states) });
+  },
+  commitLocal: async (msg) => {
+    const s = get();
+    const head = headContents(s.gitRepo);
+    const stagedPaths = Object.keys(s.gitIndex).filter(
+      (path) => (s.gitIndex[path] ?? undefined) !== head[path],
+    );
+    if (!stagedPaths.length || !msg.trim()) return null;
+    const tree = { ...head };
+    for (const path of stagedPaths) {
+      const value = s.gitIndex[path];
+      if (value === null) delete tree[path];
+      else tree[path] = value;
+    }
+    const { repo, commit } = await commitFiles(s.gitRepo, tree, { message: msg.trim() });
+    set({ gitRepo: repo, gitIndex: {}, gitHunkState: {}, git: computeGit(repo, {}, get().fileContents, {}) });
+    return commit.sha;
+  },
+  createBranch: (name) =>
+    set((s) => {
+      const trimmed = name.trim();
+      if (!trimmed || s.gitRepo.branches[trimmed] !== undefined) return {};
+      const repo = { ...s.gitRepo, branches: { ...s.gitRepo.branches, [trimmed]: s.gitRepo.head } };
+      return { gitRepo: repo, git: computeGit(repo, s.gitIndex, s.fileContents, s.gitHunkState) };
+    }),
+  checkout: (branch) => {
+    const s = get();
+    if (s.gitRepo.branches[branch] === undefined) return;
+    if (isDirty(s.gitRepo, s.fileContents)) {
+      s.toast(translate(s.lang, 'git.checkoutDirty'));
+      return;
+    }
+    const contents = branchContents(s.gitRepo, branch);
+    applyWorkingTree(s, contents);
+    const repo = { ...s.gitRepo, branch, head: s.gitRepo.branches[branch] ?? null };
+    set({
+      files: treeFromContents(contents),
+      fileContents: contents,
+      binaryFiles: {},
+      openFilePath: null,
+      gitRepo: repo,
+      gitIndex: {},
+      gitHunkState: {},
+      git: computeGit(repo, {}, contents, {}),
+    });
+  },
+  deleteBranch: (name) =>
+    set((s) => {
+      if (name === s.gitRepo.branch || s.gitRepo.branches[name] === undefined) return {};
+      const branches = { ...s.gitRepo.branches };
+      delete branches[name];
+      const repo = { ...s.gitRepo, branches };
+      return { gitRepo: repo, git: computeGit(repo, s.gitIndex, s.fileContents, s.gitHunkState) };
+    }),
+  applyRemote: async (files, meta) => {
+    const s = get();
+    applyWorkingTree(s, files);
+    const message =
+      meta.mode === 'import'
+        ? `Import ${meta.owner}/${meta.repo}@${meta.branch}`
+        : `Pull ${meta.owner}/${meta.repo}@${meta.branch}`;
+    const base = meta.mode === 'import' ? { ...emptyRepo(), branch: meta.branch } : s.gitRepo;
+    const { repo, commit } = await commitFiles(base, files, { message });
+    const next: GitRepo = {
+      ...repo,
+      branch: meta.branch,
+      head: commit.sha,
+      branches: { ...repo.branches, [meta.branch]: commit.sha },
+      base: meta.sha,
+    };
+    set({
+      files: treeFromContents(files),
+      fileContents: files,
+      binaryFiles: {},
+      openFilePath: null,
+      gitRepo: next,
+      gitIndex: {},
+      gitHunkState: {},
+      git: computeGit(next, {}, files, {}),
+    });
+  },
 
   integrations: INTEGRATION_CATALOG,
   connectIntegration: (id, account) =>

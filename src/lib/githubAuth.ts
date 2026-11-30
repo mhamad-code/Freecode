@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { Vault } from '../storage/vault';
 
 /**
  * GitHub credentials for this tab only. The token lives in sessionStorage
@@ -74,8 +75,53 @@ export function setRepoTarget(next: RepoTarget | null): void {
   emit();
 }
 
+let remembered = false;
+
+/**
+ * Optional persistence across browser restarts. The token is encrypted with
+ * the profile's device key in IndexedDB — it never enters the profile snapshot,
+ * the backup archive or any URL, and it is not readable from localStorage.
+ */
+export async function rememberGithubToken(value: string): Promise<boolean> {
+  try {
+    const vault = await Vault.open('local');
+    if (value) await vault.put('git/github-token', value);
+    else await vault.delete('git/github-token');
+    remembered = Boolean(value);
+    emit();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Restores a remembered token once at boot (no-op when this tab already has one). */
+export async function loadRememberedGithubToken(): Promise<string> {
+  if (token) return token;
+  try {
+    const vault = await Vault.open('local');
+    const saved = await vault.get('git/github-token');
+    if (saved) {
+      token = saved.trim();
+      remembered = true;
+      emit();
+    }
+    return token;
+  } catch {
+    return '';
+  }
+}
+
+export function isGithubTokenRemembered(): boolean {
+  return remembered;
+}
+
 export function useGithubToken(): string {
   return useSyncExternalStore(subscribeGithub, getGithubToken, () => '');
+}
+
+export function useGithubRemembered(): boolean {
+  return useSyncExternalStore(subscribeGithub, isGithubTokenRemembered, () => false);
 }
 
 export function useRepoTarget(): RepoTarget | null {

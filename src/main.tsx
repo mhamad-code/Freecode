@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './app/App';
 import { applyLayerTokens } from './lib/layers';
 import { hydrateStore, startPersistence } from './lib/persist';
+import { loadRememberedGithubToken } from './lib/githubAuth';
 import './styles/index.css';
 
 applyLayerTokens();
@@ -17,6 +18,8 @@ async function boot(): Promise<void> {
   // The saved profile is applied before the first render so a reload shows the
   // same chats and files instead of an empty workspace.
   await hydrateStore();
+  // A token the user asked to remember is restored before the UI asks for it.
+  await loadRememberedGithubToken();
   startPersistence();
   syncThemeColor();
 

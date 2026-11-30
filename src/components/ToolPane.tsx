@@ -31,13 +31,26 @@ import {
   Search,
   Sparkles,
   SquareTerminal,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
 import { runtimeSupport, startPreviewWithRuntime, useRuntime } from '../runtime';
-import { diffAgainstRemote, getRemoteBlobs, listBranches, listRepos, pushFiles, type GitHubBranch, type GitHubRepo } from '../lib/github';
+import {
+  createPullRequest,
+  createRemoteBranch,
+  diffAgainstRemote,
+  fetchRemoteFiles,
+  getBranchHead,
+  getRemoteBlobs,
+  listBranches,
+  listRepos,
+  pushChanges,
+  type GitHubBranch,
+  type GitHubRepo,
+} from '../lib/github';
 import { setRepoTarget, useGithubToken, useRepoTarget } from '../lib/githubAuth';
 import type { ChangedFile, FileNode, ToolTab } from '../lib/types';
 import {
@@ -1270,7 +1283,8 @@ function OverviewPanel() {
 /* ================================ changes ================================ */
 function DiffView({ file, onClose }: { file: ChangedFile; onClose: () => void }) {
   const { t } = useI18n();
-  const resolve = useStore((s) => s.resolveHunk);
+  const acceptHunk = useStore((s) => s.acceptHunk);
+  const rejectHunk = useStore((s) => s.rejectHunk);
   const openFile = useStore((s) => s.openFile);
   const [mode, setMode] = useState<'unified' | 'split'>('unified');
   return (
@@ -1299,9 +1313,9 @@ function DiffView({ file, onClose }: { file: ChangedFile; onClose: () => void })
             <div className="flex items-center justify-between px-3 py-1.5 sticky top-0 z-10" style={{ background: 'var(--panel-2)', borderBottom: '1px solid var(--line)' }}>
               <span className="text-[var(--muted)]">{h.header}</span>
               <div className="flex items-center gap-1 opacity-0 group-hover/hunk:opacity-100 focus-within:opacity-100">
-                {h.state === 'accepted' ? <Badge tone="accent"><Check size={11} /> Accepted</Badge> : null}
-                <IBtn label="Accept hunk" className="w-6 h-6" onClick={() => resolve(file.path, h.id, 'accepted')}><Check size={14} className="text-[var(--success)]" /></IBtn>
-                <IBtn label="Reject hunk" className="w-6 h-6" onClick={() => resolve(file.path, h.id, 'rejected')}><X size={14} className="text-[var(--danger)]" /></IBtn>
+                {h.state === 'accepted' ? <Badge tone="accent"><Check size={11} /> {t('changes.hunkAccepted')}</Badge> : null}
+                <IBtn label={t('changes.hunkAccept')} className="w-6 h-6" onClick={() => acceptHunk(file.path, h.id)}><Check size={14} className="text-[var(--success)]" /></IBtn>
+                <IBtn label={t('changes.hunkReject')} className="w-6 h-6" onClick={() => rejectHunk(file.path, h.id)}><X size={14} className="text-[var(--danger)]" /></IBtn>
               </div>
             </div>
             {h.lines.map((l, i) => (
@@ -1344,15 +1358,23 @@ function GithubBar() {
   const token = useGithubToken();
   const target = useRepoTarget();
   const files = useStore((s) => s.fileContents);
+  const workingChanges = useStore((s) => s.git.files.length);
+  const applyRemote = useStore((s) => s.applyRemote);
   const toast = useStore((s) => s.toast);
   const [repos, setRepos] = useState<GitHubRepo[] | null>(null);
   const [branches, setBranches] = useState<GitHubBranch[] | null>(null);
   const [repoPick, setRepoPick] = useState('');
   const [branchPick, setBranchPick] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'' | 'push' | 'pull' | 'import' | 'pr'>('');
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState('');
-  const [diff, setDiff] = useState<number | null>(null);
+  const [note, setNote] = useState(t('github.loading'));
+  const [changes, setChanges] = useState<{ files: Record<string, string>; deletions: string[] } | null>(null);
+  const [base, setBase] = useState('main');
+  const [prTitle, setPrTitle] = useState('');
+  const [prUrl, setPrUrl] = useState('');
+
+  const api = (input: string, init?: RequestInit) => fetch(input, init);
 
   useEffect(() => {
     let alive = true;
@@ -1360,40 +1382,53 @@ function GithubBar() {
       setRepos(null);
       return;
     }
-    listRepos((input, init) => fetch(input, init), token)
+    listRepos(api, token)
       .then((list) => {
         if (alive) setRepos(list);
       })
       .catch((error: unknown) => {
-        if (alive) setProblem(error instanceof Error ? error.message : 'Could not list repositories.');
+        if (alive) setProblem(error instanceof Error ? error.message : t('github.error'));
       });
     return () => {
       alive = false;
     };
   }, [token]);
 
+  const computeChanges = async () => {
+    if (!token || !target) return;
+    const remote = await getRemoteBlobs(api, token, target.owner, target.repo, target.branch);
+    const localPaths = new Set(Object.keys(files).filter((path) => !path.startsWith('.freecode/')));
+    const deletions = Object.keys(remote).filter((path) => !localPaths.has(path));
+    const changed = await diffAgainstRemote(files, remote);
+    const subset: Record<string, string> = {};
+    for (const change of changed) subset[change.path] = files[change.path];
+    setChanges({ files: subset, deletions });
+    setNote(
+      changed.length + deletions.length
+        ? t('github.changesCount', { n: changed.length + deletions.length })
+        : t('github.upToDate'),
+    );
+  };
+
   useEffect(() => {
     let alive = true;
     if (!token || !target) {
       setBranches(null);
+      setChanges(null);
       return;
     }
-    setDiff(null);
-    getRemoteBlobs((input, init) => fetch(input, init), token, target.owner, target.repo, target.branch)
-      .then((remote) => diffAgainstRemote(files, remote))
-      .then((changes) => {
-        if (alive) setDiff(changes.length);
-      })
-      .catch(() => {
-        if (alive) setDiff(null);
-      });
-    listBranches((input, init) => fetch(input, init), token, target.owner, target.repo)
+    setProblem('');
+    setNote(t('github.loading'));
+    listBranches(api, token, target.owner, target.repo)
       .then((list) => {
         if (alive) setBranches(list);
       })
       .catch(() => {
         if (alive) setBranches([]);
       });
+    computeChanges().catch((error: unknown) => {
+      if (alive) setProblem(error instanceof Error ? error.message : t('github.error'));
+    });
     return () => {
       alive = false;
     };
@@ -1413,30 +1448,133 @@ function GithubBar() {
     );
   }
 
-  const push = async () => {
-    if (!target) return;
-    setBusy(true);
+  const importRepo = async () => {
+    if (!token) return;
+    const picked = repos?.find((r) => r.full_name === repoPick);
+    if (!repoPick || !picked) {
+      setProblem(t('github.needRepo'));
+      return;
+    }
+    const branch = branchPick || picked.default_branch;
+    setBusy('import');
     setProblem('');
     try {
-      const result = await pushFiles((input, init) => fetch(input, init), token, {
+      const remote = await fetchRemoteFiles(api, token, picked.owner.login, picked.name, branch);
+      const head = await getBranchHead(api, token, picked.owner.login, picked.name, branch);
+      await applyRemote(remote.files, {
+        owner: picked.owner.login,
+        repo: picked.name,
+        branch,
+        sha: head.commitSha,
+        mode: 'import',
+      });
+      setRepoTarget({ owner: picked.owner.login, repo: picked.name, branch });
+      setBase(picked.default_branch);
+      setPrTitle('');
+      toast(t('github.imported', { n: Object.keys(remote.files).length, repo: picked.full_name, branch }));
+      if (remote.skipped.length) setProblem(t('github.skippedBinaries', { n: remote.skipped.length }));
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : t('github.error'));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const push = async () => {
+    if (!target || !changes) return;
+    if (!Object.keys(changes.files).length && !changes.deletions.length) {
+      setProblem(t('github.upToDate'));
+      return;
+    }
+    setBusy('push');
+    setProblem('');
+    setPrUrl('');
+    try {
+      const exists = branches?.some((b) => b.name === target.branch);
+      if (branches && !exists) {
+        // A local branch does not exist on GitHub yet: create it at the parent
+        // branch head, then push the changed files onto it.
+        const parent = base || 'main';
+        const head = await getBranchHead(api, token, target.owner, target.repo, parent);
+        await createRemoteBranch(api, token, target.owner, target.repo, target.branch, head.commitSha);
+      }
+      const result = await pushChanges(api, token, {
         owner: target.owner,
         repo: target.repo,
         branch: target.branch,
         message: message.trim() || 'Update from Freecode',
-        files,
+        files: changes.files,
+        deletions: changes.deletions,
       });
       setMessage('');
-      toast(`Pushed ${result.commitSha.slice(0, 7)} to ${target.owner}/${target.repo}`, 'View commit', () =>
-        window.open(result.commitUrl, '_blank', 'noopener'),
+      toast(
+        t('github.pushed', { sha: result.commitSha.slice(0, 7), repo: `${target.owner}/${target.repo}` }),
+        t('github.viewCommit'),
+        () => window.open(result.commitUrl, '_blank', 'noopener'),
+      );
+      await computeChanges();
+      listBranches(api, token, target.owner, target.repo)
+        .then(setBranches)
+        .catch(() => undefined);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : t('github.error'));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const pull = async () => {
+    if (!target) return;
+    if (workingChanges) {
+      setProblem(t('github.pullDirty'));
+      return;
+    }
+    setBusy('pull');
+    setProblem('');
+    try {
+      const remote = await fetchRemoteFiles(api, token, target.owner, target.repo, target.branch);
+      const head = await getBranchHead(api, token, target.owner, target.repo, target.branch);
+      await applyRemote(remote.files, {
+        owner: target.owner,
+        repo: target.repo,
+        branch: target.branch,
+        sha: head.commitSha,
+        mode: 'pull',
+      });
+      toast(t('github.pulled', { n: Object.keys(remote.files).length }));
+      setBranches(null);
+      await computeChanges();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : t('github.error'));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const openPr = async () => {
+    if (!target) return;
+    setBusy('pr');
+    setProblem('');
+    setPrUrl('');
+    try {
+      const pr = await createPullRequest(api, token, target.owner, target.repo, {
+        title: prTitle.trim() || `Update ${target.branch}`,
+        head: target.branch,
+        base: base || 'main',
+      });
+      setPrUrl(pr.html_url);
+      toast(t('github.prCreated', { n: pr.number }), t('github.prOpen'), () =>
+        window.open(pr.html_url, '_blank', 'noopener'),
       );
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'Push failed.');
+      setProblem(error instanceof Error ? error.message : t('github.error'));
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   };
 
   const pickedRepo = repos?.find((r) => r.full_name === repoPick);
+  const total = changes ? Object.keys(changes.files).length + changes.deletions.length : 0;
 
   return (
     <div className="px-3 py-2.5 border-b border-[var(--line)] text-[12.5px]">
@@ -1466,9 +1604,14 @@ function GithubBar() {
             >
               {t('github.change')}
             </button>
-            <Btn size="sm" variant="outline" className="ms-auto" disabled={busy} onClick={() => void push()}>
-              {busy ? t('github.pushing') : t('changes.push')}
-            </Btn>
+            <div className="ms-auto flex items-center gap-1.5">
+              <Btn size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void pull()}>
+                {busy === 'pull' ? t('github.pulling') : t('github.pull')}
+              </Btn>
+              <Btn size="sm" variant="primary" disabled={Boolean(busy) || !changes} onClick={() => void push()}>
+                {busy === 'push' ? t('github.pushing') : `${t('changes.push')} ${total ? `(${total})` : ''}`}
+              </Btn>
+            </div>
           </>
         ) : (
           <>
@@ -1495,37 +1638,50 @@ function GithubBar() {
               className="chip h-7 text-[12px] w-[92px]"
               dir="ltr"
             />
-            <Btn
-              size="sm"
-              variant="outline"
-              disabled={!pickedRepo}
-              onClick={() => {
-                if (!pickedRepo) return;
-                setRepoTarget({
-                  owner: pickedRepo.owner.login,
-                  repo: pickedRepo.name,
-                  branch: branchPick || pickedRepo.default_branch,
-                });
-              }}
-            >
-              {t('github.use')}
+            <Btn size="sm" variant="primary" disabled={!pickedRepo || Boolean(busy)} onClick={() => void importRepo()}>
+              {busy === 'import' ? t('github.importing') : t('github.import')}
             </Btn>
           </>
         )}
       </div>
+
       {target ? (
-        <div className="mt-2 flex items-center gap-2">
-          <input
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder={t('github.message')}
-            className="chip h-7 text-[12px] flex-1"
-          />
-          <span className="text-[11px] text-[var(--faint)] whitespace-nowrap">
-            {diff === null ? t('github.allFiles') : diff === 0 ? t('github.upToDate') : t('github.diff', { n: diff })}
-          </span>
-        </div>
+        <>
+          <div className="mt-2 flex items-center gap-2">
+            <input
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder={t('github.message')}
+              className="chip h-7 text-[12px] flex-1"
+            />
+            <span className="text-[11px] text-[var(--faint)] whitespace-nowrap">{note}</span>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <input
+              value={base}
+              onChange={(e) => setBase(e.target.value)}
+              aria-label={t('github.prBase')}
+              className="chip h-7 text-[12px] w-[92px] font-mono"
+              dir="ltr"
+            />
+            <input
+              value={prTitle}
+              onChange={(e) => setPrTitle(e.target.value)}
+              placeholder={t('github.prTitle')}
+              className="chip h-7 text-[12px] flex-1"
+            />
+            <Btn size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void openPr()}>
+              {busy === 'pr' ? t('github.prCreating') : t('github.prCreate')}
+            </Btn>
+            {prUrl ? (
+              <a href={prUrl} target="_blank" rel="noreferrer" className="text-[11.5px] underline">
+                {t('github.prOpen')}
+              </a>
+            ) : null}
+          </div>
+        </>
       ) : null}
+
       {problem ? (
         <p className="mt-2 text-[11.5px]" style={{ color: 'var(--danger)' }} dir="ltr">
           {problem}
@@ -1538,30 +1694,62 @@ function GithubBar() {
 function ChangesPanel() {
   const { t } = useI18n();
   const git = useStore((s) => s.git);
-  const toggleStage = useStore((s) => s.toggleStage);
+  const stageFile = useStore((s) => s.stageFile);
+  const unstageFile = useStore((s) => s.unstageFile);
   const stageAll = useStore((s) => s.stageAll);
   const acceptAll = useStore((s) => s.acceptAll);
-  const commit = useStore((s) => s.commit);
+  const commitLocal = useStore((s) => s.commitLocal);
+  const discardPath = useStore((s) => s.discardPath);
   const checkout = useStore((s) => s.checkout);
+  const createBranch = useStore((s) => s.createBranch);
+  const deleteBranch = useStore((s) => s.deleteBranch);
+  const toast = useStore((s) => s.toast);
   const [tab, setTab] = useState<'changes' | 'history' | 'branches'>('changes');
   const [msg, setMsg] = useState('');
-  const [selected, setSelected] = useState<ChangedFile | null>(null);
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [stagedOpen, setStagedOpen] = useState(true);
   const [changesOpen, setChangesOpen] = useState(true);
+  const [branchName, setBranchName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const selected = git.files.find((f) => f.path === selectedPath) ?? null;
   const staged = git.files.filter((f) => f.staged);
   const unstaged = git.files.filter((f) => !f.staged);
   const additions = git.files.reduce((a, f) => a + f.additions, 0);
   const deletions = git.files.reduce((a, f) => a + f.deletions, 0);
   const total = Math.max(1, additions + deletions);
 
-  if (selected) return <DiffView file={selected} onClose={() => setSelected(null)} />;
+  if (selected) return <DiffView file={selected} onClose={() => setSelectedPath(null)} />;
+
+  const addBranch = () => {
+    const name = branchName.trim();
+    if (!name) return;
+    createBranch(name);
+    setBranchName('');
+    toast(t('github.branchCreated', { name }));
+  };
+
+  const commit = async () => {
+    if (!staged.length || !msg.trim()) return;
+    setBusy(true);
+    const sha = await commitLocal(msg);
+    setBusy(false);
+    if (sha) {
+      setMsg('');
+      toast(t('changes.committed', { sha: sha.slice(0, 7) }));
+    }
+  };
+
+  const stage = (path: string, on: boolean) => {
+    if (on) stageFile(path);
+    else unstageFile(path);
+  };
 
   const FileRow = ({ f }: { f: ChangedFile }) => (
     <div className="group flex items-center gap-2 px-2.5 py-2 text-[13.5px] hover:bg-[var(--hover)] rounded-md">
       <button
         type="button"
-        aria-label={f.staged ? 'Unstage' : 'Stage'}
-        onClick={() => toggleStage(f.path)}
+        aria-label={f.staged ? t('changes.unstageAll') : t('changes.stage')}
+        onClick={() => stage(f.path, !f.staged)}
         className="w-[17px] h-[17px] rounded-[5px] grid place-items-center flex-none"
         style={{ border: `1.5px solid ${f.staged ? 'var(--accent)' : 'var(--line-strong)'}`, background: f.staged ? 'var(--accent)' : 'transparent', color: 'var(--accent-ink)' }}
       >
@@ -1573,14 +1761,24 @@ function ChangesPanel() {
       >
         {f.status}
       </span>
-      <button type="button" onClick={() => setSelected(f)} className="flex-1 min-w-0 text-start truncate font-mono text-[12.5px]" dir="ltr">
+      <button type="button" onClick={() => setSelectedPath(f.path)} className="flex-1 min-w-0 text-start truncate font-mono text-[12.5px]" dir="ltr">
         <span className="text-[var(--faint)]">{f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/') + 1) : ''}</span>
         <span>{f.path.split('/').pop()}</span>
       </button>
-      {f.agent ? <Sparkles size={12} className="text-[var(--accent)] flex-none" /> : null}
-      {f.active ? <span className="w-1.5 h-1.5 rounded-full animate-pulseDot flex-none" style={{ background: 'var(--accent)' }} /> : null}
       <span className="text-[11px] font-mono flex-none" style={{ color: 'var(--success)' }}>+{f.additions}</span>
       <span className="text-[11px] font-mono flex-none" style={{ color: 'var(--danger)' }}>−{f.deletions}</span>
+      <button
+        type="button"
+        aria-label={t('changes.discard')}
+        title={t('changes.discard')}
+        onClick={() => {
+          discardPath(f.path);
+          toast(t('changes.discarded', { path: f.path }));
+        }}
+        className="ibtn w-6 h-6 opacity-0 group-hover:opacity-100 focus:opacity-100 flex-none"
+      >
+        <Trash2 size={13} />
+      </button>
     </div>
   );
 
@@ -1590,25 +1788,52 @@ function ChangesPanel() {
       <div className="px-3 pt-3 pb-2 border-b border-[var(--line)]">
         <div className="flex items-center gap-1.5">
           <Menu
-            width={230}
+            width={250}
             trigger={
-              <button type="button" className="chip h-8 text-[13.5px] gap-1.5">
+              <button type="button" className="chip h-8 text-[13.5px] gap-1.5" aria-label={t('changes.branches')}>
                 <GitBranch size={15} />
                 {git.branch}
                 <ChevronDown size={13} />
               </button>
             }
           >
-            <div className="px-2 py-1.5 text-[11.5px] uppercase tracking-wide text-[var(--faint)]">Branches</div>
+            <div className="px-2 py-1.5 text-[11.5px] uppercase tracking-wide text-[var(--faint)]">{t('changes.branches')}</div>
             {git.branches.map((b) => (
               <MenuItem key={b.name} onClick={() => checkout(b.name)} icon={b.current ? <Check size={14} /> : undefined}>
                 {b.name}
               </MenuItem>
             ))}
+            <form
+              className="flex items-center gap-1 px-2 pt-2 pb-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                addBranch();
+              }}
+            >
+              <input
+                value={branchName}
+                onChange={(e) => setBranchName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addBranch();
+                  }
+                }}
+                placeholder={t('github.newBranch')}
+                aria-label={t('github.newBranch')}
+                className="chip h-7 text-[12px] flex-1 min-w-0"
+                dir="ltr"
+              />
+              <Btn size="sm" variant="outline" type="submit" disabled={!branchName.trim()}>
+                {t('github.createBranch')}
+              </Btn>
+            </form>
           </Menu>
-          <span className="text-[12.5px] text-[var(--muted)]">↑{git.ahead} ↓{git.behind}</span>
+          <span className="text-[12.5px] text-[var(--muted)]" title={t('github.localCommits', { n: git.ahead })}>
+            ↑{git.ahead} · {git.commits.length}
+          </span>
           <div className="ms-auto flex gap-1.5">
-            <Btn size="sm" variant="outline" disabled title={t('changes.pullUnavailable')}>{t('changes.pull')}</Btn>
+            <Btn size="sm" variant="outline" onClick={() => stageAll(true)}>{t('changes.stageAll')}</Btn>
           </div>
         </div>
         <div className="mt-2.5">
@@ -1661,7 +1886,10 @@ function ChangesPanel() {
               </div>
               {changesOpen ? unstaged.map((f) => <FileRow key={f.path} f={f} />) : null}
               {!git.files.length ? (
-                <div className="text-center py-8 px-4 text-[13.5px] text-[var(--muted)]">{t('changes.noFilesLocal')}</div>
+                <div className="text-center py-8 px-4 text-[13.5px] text-[var(--muted)]">
+                  <Check size={20} className="mx-auto mb-2 text-[var(--faint)]" />
+                  {t('changes.noChanges')}
+                </div>
               ) : null}
             </div>
           </div>
@@ -1692,19 +1920,18 @@ function ChangesPanel() {
                 <Btn
                   size="sm"
                   variant="primary"
-                  disabled={!staged.length || !msg.trim()}
-                  title={staged.length ? undefined : t('changes.commitNeedsRepo')}
-                  onClick={() => { commit(msg); setMsg(''); }}
+                  disabled={!staged.length || !msg.trim() || busy}
+                  title={staged.length ? undefined : t('changes.nothingStaged')}
+                  onClick={() => void commit()}
                   className="rounded-e-none"
                 >
                   {t('changes.commitLocal')} {staged.length ? `${staged.length} files` : ''}
                 </Btn>
                 <Menu
                   trigger={<Btn size="sm" variant="primary" className="rounded-s-none border-s border-[color-mix(in_srgb,var(--accent)_60%,#000)] px-1.5"><ChevronDown size={14} /></Btn>}
-                  width={210}
+                  width={240}
                 >
-                  <MenuItem disabled reason={t('github.useBar')}>Commit &amp; push</MenuItem>
-                  <MenuItem disabled reason={t('toolbar.githubUnavailable')}>Commit &amp; create PR</MenuItem>
+                  <MenuItem disabled reason={t('github.useBar')}>{t('changes.commitAndPush')}</MenuItem>
                   <MenuItem disabled reason={t('changes.amendUnavailable')}>{t('changes.amend')}</MenuItem>
                 </Menu>
               </div>
@@ -1715,33 +1942,47 @@ function ChangesPanel() {
 
       {tab === 'history' ? (
         <div className="flex-1 overflow-y-auto p-2">
-          <p className="px-2 pb-2 text-[11.5px] text-[var(--faint)]">{t('changes.localHistory')}</p>
+          <p className="px-2 pb-2 text-[11.5px] text-[var(--faint)]">{t('changes.realHistory')}</p>
           {git.commits.map((c) => (
             <div key={c.hash} className="w-full flex items-start gap-2.5 px-2 py-2.5 rounded-lg text-start">
               <GitCommitHorizontal size={16} className="text-[var(--muted)] mt-0.5" />
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] truncate">{c.message}</div>
                 <div className="text-[12px] text-[var(--faint)] mt-0.5">
-                  {c.author} · {new Date(c.at).toLocaleDateString()}
+                  {c.author} · {new Date(c.at).toLocaleString()}
                 </div>
               </div>
               <span className="badge font-mono">{c.hash}</span>
             </div>
           ))}
+          {!git.commits.length ? (
+            <p className="px-2 py-6 text-center text-[13px] text-[var(--muted)]">{t('changes.noCommits')}</p>
+          ) : null}
         </div>
       ) : null}
 
       {tab === 'branches' ? (
         <div className="flex-1 overflow-y-auto p-2">
+          <p className="px-2 pb-2 text-[11.5px] text-[var(--faint)]">{t('changes.branchesHelp')}</p>
           {git.branches.map((b) => (
             <div key={b.name} className="flex items-center gap-2 px-2 py-2.5 rounded-lg hover:bg-[var(--hover)]">
               <GitBranch size={16} className="text-[var(--muted)]" />
               <span className="text-[14px] flex-1 truncate font-mono" dir="ltr">{b.name}</span>
               {b.current ? <Badge tone="accent">current</Badge> : null}
               {!b.current ? (
-                <Btn size="sm" variant="ghost" onClick={() => checkout(b.name)}>Checkout</Btn>
+                <>
+                  <Btn size="sm" variant="ghost" onClick={() => checkout(b.name)}>Checkout</Btn>
+                  <button
+                    type="button"
+                    aria-label={t('git.deleteBranch')}
+                    title={t('git.deleteBranch')}
+                    className="ibtn w-7 h-7"
+                    onClick={() => deleteBranch(b.name)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </>
               ) : null}
-              <span className="text-[12px] text-[var(--faint)]">↑{b.ahead ?? 0} ↓{b.behind ?? 0}</span>
             </div>
           ))}
         </div>

@@ -108,21 +108,24 @@ Not verified / still missing:
 - **Persistence is one profile per device and browser.** Nothing is encrypted in IndexedDB (provider keys stay in the vault), opening two tabs writes the same snapshot, and the last tab to save wins — there is no multi-tab lock.
 - **The saved snapshot is written on a debounce (800 ms) and on `pagehide`.** A hard crash can lose the last moments of a turn. Sessions are stored whole, not incrementally, so very large histories will make each write heavier.
 
-## F7 — GitHub (this build)
+## F7 — Git + GitHub (this build)
 
 Verified:
 
-- `npx tsc -b` clean; `npx vitest run` **182/182** (7 new GitHub tests), plus the opt-in read-only live test that authenticated and listed repositories against the real api.github.com with a real token.
+- `npx tsc -b` clean; `npx vitest run` **200/200** (new `diff.test.ts` and `localGit.test.ts`, extended `github.test.ts` with deletions and pull requests), plus the opt-in `GH=…` live run: viewer, repositories, and every text blob of `mhamad-code/Freecode@main` (2/2, ~5 s).
 - `npm run build` and the bundle guard are clean.
-- Real Chromium: an invalid PAT on `/connect/github` shows GitHub's own `Bad credentials (HTTP 401)` and is not stored; the Changes panel shows the local-only GitHub bar and a disabled Pull with its reason.
+- Real Chromium on the dev server: Changes read a real HEAD diff (`A +2`), accepting one hunk staged it (`Staged (1)`), `Commit locally` produced the local SHA `5f0bd67` and History rendered it, `feature/hello` was created and checked out, and rejecting the next hunk restored the file to HEAD ("Working tree clean").
+- Earlier real Chromium: a bogus PAT on `/connect/github` shows GitHub's own `Bad credentials (HTTP 401)` and is not stored.
 
 Not verified / still missing:
 
-- **No UI-driven push.** The full request sequence (blobs → tree → commit → ref) is unit-tested with a fake `fetch`; pushing to a real repository from the browser was not performed, because that requires pasting a live token into the test browser.
-- **No file staging.** The Changes list is not populated from the workspace; Push sends every text file as one commit. `git.files`, staging, hunk accept and the local History entries remain browser-only snapshots (`Saved local snapshot …`), not Git objects.
-- **No pull, branch creation, amend or PR.** Those entries are disabled with reasons.
-- **The token lives in `sessionStorage`.** It survives a reload of the same tab, not a new tab; there is no vault-backed credential entry yet (F8/F9).
-- Repository picker loads at most 100 repos, sorted by update; there is no search or pagination.
+- **Push, Pull, PR and import were not driven from the browser with a live token.** Their exact request sequences are asserted with a mocked `fetch`; import was additionally executed live (read-only) in Node. No live token was typed into the test browser.
+- **Local history lives in one browser profile.** Commits, branches, blobs and the imported base are part of the profile snapshot, so they survive a reload, but another browser or a cleared profile starts empty; only pushed commits exist on GitHub.
+- **Import is not a merge.** It downloads the branch text files and replaces the working tree (uploaded binary files in the project are dropped); binaries in the repository and files over 4 MB are skipped and only the count is reported.
+- **Pull replaces the working tree** and is refused while local changes exist; there is no merge, rebase or conflict resolution.
+- **No amend and no partial-line staging.** Staging works per file and per hunk; amending is still disabled with its reason.
+- **Token persistence is device-bound.** It stays in `sessionStorage` unless "Remember this token on this device" is checked, in which case it is AES-GCM encrypted with the profile's device key in IndexedDB — protection at rest, not from someone already using the same unlocked profile.
+- Repository picker loads at most 100 repos, sorted by update; there is no search or pagination. Import requests one blob per file (six in parallel), so a very large repository is slow and partially skipped.
 
 ## H — UI honesty pass (this build)
 
@@ -177,7 +180,7 @@ Not verified / still missing:
 - **Auth bridge / Firebase sign-in is not implemented.** There is no `/auth-bridge.html`, no Firebase SDK, and no login screen. The UI runs as a single local profile. `SETUP.md` documents what the owner must add.
 - **WebContainers runtime:** implemented in F4 for isolated pages (see the F4 section). On non-isolated pages `RuntimeBanner` still reports limited mode and the terminal/no-runtime path stays active.
 - **The development preview (`*.style.dev`) is not cross-origin isolated**, so it will always show the limited banner.
-- **Git, GitHub REST, MCP, integrations, skills execution and OAuth are not implemented.** The panel remains a UI mock for those areas.
+- **MCP, integrations, skills execution and OAuth are not implemented.** Git and the GitHub REST client are real as of F7; the remaining panels are honest empty states or disabled entries with reasons.
 - **Older notes in this file are historical.** The live agent now uses the session's persisted `ProjectFS` (F5), restore clears it (F6), and backups are `.freecode` ZIP archives again (F6, with the old JSON still accepted on import).
 - **Backups contain the project and the chats, not the provider keys.** Keys stay in the vault and are never written into an archive.
 - **Passphrase lock** is exposed as crypto helpers (`createVerifier`/`verifyPassphrase`) but is not wired into a lock screen; the vault always uses the device key.

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useI18n } from '../lib/i18n';
 import { getViewer, GitHubError } from '../lib/github';
-import { setGithubToken } from '../lib/githubAuth';
+import { isGithubTokenRemembered, rememberGithubToken, setGithubToken } from '../lib/githubAuth';
 import { Check, ChevronLeft, Loader2, X } from 'lucide-react';
 import { useStore } from '../store';
 import logo from '../assets/brand/logo.png';
@@ -65,6 +65,7 @@ export default function Connect({ onDone }: { onDone: (id?: string) => void }) {
   const [errorText, setErrorText] = useState('');
   const connectIntegration = useStore((s) => s.connectIntegration);
   const [popup, setPopup] = useState(false);
+  const [remember, setRemember] = useState(() => isGithubTokenRemembered());
 
   const required = cfg.fields?.filter((f) => !f.value) ?? [];
   const ready = cfg.oauth ? true : required.every((f) => values[f.key]?.trim());
@@ -76,6 +77,8 @@ export default function Connect({ onDone }: { onDone: (id?: string) => void }) {
     try {
       const viewer = await getViewer((input, init) => fetch(input, init), values.token ?? '');
       setGithubToken(values.token ?? '');
+      const stored = await rememberGithubToken(remember ? values.token ?? '' : '');
+      if (!stored && remember) setErrorText(t('github.rememberFailed'));
       setState('success');
       connectIntegration('github', viewer.login);
       window.setTimeout(() => onDone('github'), 900);
@@ -192,7 +195,7 @@ export default function Connect({ onDone }: { onDone: (id?: string) => void }) {
                   <div className="flex flex-col gap-4">
                     {service === 'github' ? (
                       <p className="text-[13px] leading-relaxed" style={{ color: '#6b6b6b' }}>
-                        The token is checked against api.github.com when you continue and is kept in this tab only (sessionStorage), never in your profile or backups.
+                        The token is checked against api.github.com when you continue. Without the option below it is kept in this tab only (sessionStorage); it never enters your profile, backups or the URL.
                       </p>
                     ) : null}
                     {cfg.fields?.map((f) => (
@@ -229,6 +232,20 @@ export default function Connect({ onDone }: { onDone: (id?: string) => void }) {
                         />
                       </div>
                     ))}
+                    {service === 'github' ? (
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={remember}
+                          onChange={(e) => setRemember(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <span className="text-[14px] font-semibold" style={{ color: '#333' }}>{t('github.remember')}</span>
+                          <span className="block text-[12.5px] leading-relaxed" style={{ color: '#7a7a7a' }}>{t('github.rememberHint')}</span>
+                        </span>
+                      </label>
+                    ) : null}
                   </div>
                 )}
                 {state === 'error' ? (

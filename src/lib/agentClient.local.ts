@@ -21,6 +21,8 @@ import { NoWorkingModelError, recordHealth, resolveWorkingModel } from './modelP
 import { translate, type Lang } from './i18n';
 import { recordRequest } from './requestCounter';
 import { getLiteSetting } from './liteMode';
+import { unifiedPatch } from './diff';
+import { headContents } from './localGit';
 
 export interface AskRequest {
   tool: string;
@@ -203,6 +205,114 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
         );
         await publish(result.path);
         return `Edited ${result.path} (${result.matches} match${result.matches === 1 ? '' : 'es'})`;
+      },
+    },
+    {
+      name: 'git_status',
+      description: 'Show the local git branch, HEAD commit and every changed file.',
+      parameters: { type: 'object', properties: {} },
+      risk: 'low',
+      run: async () => {
+        const { useStore } = await import('../store');
+        const state = useStore.getState();
+        return JSON.stringify({
+          branch: state.git.branch,
+          head: state.gitRepo.head,
+          branches: Object.keys(state.gitRepo.branches),
+          staged: state.git.files.filter((file) => file.staged).map((file) => file.path),
+          changes: state.git.files.map((file) => ({ path: file.path, status: file.status, staged: file.staged })),
+        });
+      },
+    },
+    {
+      name: 'git_diff',
+      description: 'Unified diff of the working files against the last local commit.',
+      parameters: { type: 'object', properties: { path: { type: 'string' } } },
+      risk: 'low',
+      run: async (args) => {
+        const { useStore } = await import('../store');
+        const state = useStore.getState();
+        const head = headContents(state.gitRepo);
+        const path = typeof args.path === 'string' ? args.path : '';
+        if (path) {
+          return unifiedPatch(path, head[path] ?? '', state.fileContents[path] ?? '') || `No changes in ${path}.`;
+        }
+        const paths = [...new Set([...Object.keys(head), ...Object.keys(state.fileContents)])].filter(
+          (entry) => !entry.startsWith('.freecode/'),
+        );
+        const parts = paths
+          .map((entry) => unifiedPatch(entry, head[entry] ?? '', state.fileContents[entry] ?? ''))
+          .filter(Boolean);
+        return parts.length ? parts.join('\n') : 'The working tree is clean.';
+      },
+    },
+    {
+      name: 'git_stage',
+      description: 'Stage one file, or every change, for the next local commit.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' }, all: { type: 'boolean' } },
+      },
+      risk: 'medium',
+      run: async (args) => {
+        const { useStore } = await import('../store');
+        const state = useStore.getState();
+        if (args.all === true) {
+          state.stageAll(true);
+          return 'Staged every change.';
+        }
+        const path = String(args.path ?? '');
+        if (!path) throw new Error('Pass a path or all: true');
+        if (!state.git.files.some((file) => file.path === path)) throw new Error(`No changes for ${path}`);
+        state.stageFile(path);
+        return `Staged ${path}.`;
+      },
+    },
+    {
+      name: 'git_commit',
+      description: 'Commit the staged changes locally and return the real commit SHA.',
+      parameters: {
+        type: 'object',
+        properties: { message: { type: 'string' } },
+        required: ['message'],
+      },
+      risk: 'medium',
+      run: async (args) => {
+        const { useStore } = await import('../store');
+        const state = useStore.getState();
+        if (!state.git.files.some((file) => file.staged)) {
+          throw new Error('Nothing is staged: call git_stage first.');
+        }
+        const sha = await state.commitLocal(String(args.message ?? ''));
+        if (!sha) throw new Error('The commit was not created.');
+        const next = useStore.getState();
+        return `Committed ${sha.slice(0, 7)} on ${next.git.branch} (${next.git.commits.length} local commits).`;
+      },
+    },
+    {
+      name: 'git_branch',
+      description: 'List, create or switch local branches.',
+      parameters: {
+        type: 'object',
+        properties: { action: { type: 'string' }, name: { type: 'string' } },
+      },
+      risk: 'medium',
+      run: async (args) => {
+        const { useStore } = await import('../store');
+        const state = useStore.getState();
+        const action = String(args.action ?? 'list');
+        const name = String(args.name ?? '').trim();
+        if (action === 'create') {
+          if (!name) throw new Error('A branch name is required.');
+          state.createBranch(name);
+          return `Created ${name}.`;
+        }
+        if (action === 'switch') {
+          if (!name) throw new Error('A branch name is required.');
+          state.checkout(name);
+          return `On ${useStore.getState().git.branch}.`;
+        }
+        return JSON.stringify({ branch: state.git.branch, branches: Object.keys(state.gitRepo.branches) });
       },
     },
   ];
