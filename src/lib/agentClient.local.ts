@@ -13,6 +13,8 @@ import {
   toLiteRequest,
 } from '../engine/providers/lite';
 import type { ChatMessage, Delta } from '../engine/providers/types';
+import { peekRuntime } from '../runtime/webcontainer';
+import type { AgentSnapshot } from './types';
 import { decode } from '../storage/projectFs';
 import { mountProjectFiles, projectFsFor, readProjectFile } from './projectBridge';
 import { registryFor, loadProviders, saveProviders, secretFor } from './providersStore';
@@ -44,6 +46,12 @@ export interface LiveTurnOptions {
   files?: Record<string, string>;
   /** Called after a write/edit tool lands, so the store can show it at once. */
   onFileWrite?: (path: string, contents: string) => void;
+  /** Earlier user/assistant text, so the agent keeps the conversation. */
+  history?: ChatMessage[];
+  /** Persisted state of an interrupted turn; continues instead of restarting. */
+  resume?: AgentSnapshot;
+  /** Mirrors the running agent state into the store, for a reload/resume. */
+  onAgentState?: (state: AgentSnapshot) => void;
   signal?: AbortSignal;
 }
 
@@ -118,6 +126,30 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
     for (const file of await fs.walk()) files[file.path] = decode(await fs.read(file.path));
     return files;
   };
+
+/** Splits a command line on whitespace, honouring simple quotes. */
+function splitCommand(input: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (const char of input.trim()) {
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (/\s/.test(char)) {
+      if (current) out.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current) out.push(current);
+  return out;
+}
+
+const RUNNABLE = new Set(['node', 'npm', 'npx']);
 
   const tools: AgentTool[] = [
     {
@@ -205,6 +237,55 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
         );
         await publish(result.path);
         return `Edited ${result.path} (${result.matches} match${result.matches === 1 ? '' : 'es'})`;
+      },
+    },
+    {
+      name: 'run_command',
+      description:
+        'Run a command in the browser runtime. Only node, npm and npx are available; no shell pipes or &&.',
+      parameters: {
+        type: 'object',
+        properties: { command: { type: 'string' } },
+        required: ['command'],
+      },
+      risk: 'medium',
+      run: async (args, ctx) => {
+        const container = peekRuntime();
+        if (!container) {
+          throw new Error(
+            'The runtime is not running. Open the terminal to start it, then try again.',
+          );
+        }
+        const argv = splitCommand(String(args.command ?? ''));
+        if (!argv.length) throw new Error('A command is required.');
+        if (!RUNNABLE.has(argv[0])) {
+          throw new Error(`Only node, npm and npx can run here (got ${argv[0]}).`);
+        }
+        const child = await container.spawn(argv[0], argv.slice(1));
+        const chunks: string[] = [];
+        let size = 0;
+        let truncated = false;
+        const reader = child.output.getReader();
+        const pump = (async () => {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) return;
+            if (size < 20_000) {
+              chunks.push(value);
+              size += value.length;
+            } else {
+              truncated = true;
+            }
+          }
+        })().catch(() => undefined);
+        const kill = () => void child.kill();
+        ctx.signal?.addEventListener('abort', kill, { once: true });
+        const exit = await child.exit;
+        ctx.signal?.removeEventListener('abort', kill);
+        await pump;
+        if (ctx.signal?.aborted) throw new Error('The command was stopped.');
+        const body = chunks.join('').trim();
+        return `exit ${exit}${truncated ? ' (output truncated)' : ''}${body ? `\n${body}` : ''}`;
       },
     },
     {
@@ -326,10 +407,18 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
         mode: opts.mode,
         locale: opts.lang,
       });
-  const baseMessages: ChatMessage[] = [
-    { role: 'system', text: system },
-    { role: 'user', text: opts.text },
-  ];
+  const baseMessages: ChatMessage[] = opts.resume
+    ? opts.resume.messages.map((message) => ({ ...message }))
+    : [
+        { role: 'system', text: system },
+        ...(opts.history ?? []),
+        { role: 'user', text: opts.text },
+      ];
+  const completed: Record<string, string> = { ...(opts.resume?.completed ?? {}) };
+  let latest: ChatMessage[] = baseMessages;
+  const publishState = () =>
+    opts.onAgentState?.({ messages: latest.map((message) => ({ ...message })), completed: { ...completed } });
+  publishState();
   const messages: ChatMessage[] = lite
     ? toLiteRequest({ model: choice.modelId, messages: baseMessages }).messages
     : baseMessages;
@@ -338,6 +427,15 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
     modelId: choice.modelId,
     messages,
     tools,
+    completed,
+    onMessages: (next) => {
+      latest = next.map((message) => ({ ...message }));
+      publishState();
+    },
+    onToolDone: (callId, output) => {
+      completed[callId] = output;
+      publishState();
+    },
     permissionMode: opts.permissionMode,
     mode: opts.mode === 'plan' ? 'plan' : 'build',
     signal: opts.signal,

@@ -1,3 +1,5 @@
+import type { ChatMessage } from '../engine/providers/types';
+
 export type ToolKind = 'think' | 'cmd' | 'read' | 'edit' | 'browser' | 'mcp' | 'skill' | 'git';
 export type Mode = 'build' | 'plan' | 'mission' | 'skills';
 export type Effort = 'low' | 'medium' | 'high';
@@ -29,6 +31,16 @@ export type Permission = {
   decision?: 'allow-once' | 'allow-always' | 'deny';
 };
 
+/**
+ * Everything needed to continue a live turn after a reload: the exact model
+ * messages so far and the result of every tool call that already finished, so
+ * a resume can never run a finished tool twice.
+ */
+export interface AgentSnapshot {
+  messages: ChatMessage[];
+  completed: Record<string, string>;
+}
+
 export interface AssistantTurn {
   id: string;
   blocks: Block[];
@@ -46,6 +58,10 @@ export interface AssistantTurn {
   checkpoint?: { id: string; label: string; files: number };
   /** Set when a failed turn left the project different from its checkpoint. */
   recovery?: { changed: number };
+  /** Persisted agent state for a turn that a reload interrupted. */
+  agent?: AgentSnapshot;
+  /** True when the tab was closed mid-turn and the state above can continue. */
+  interrupted?: boolean;
 }
 
 export type UserMessage = { id: string; role: 'user'; kind: 'user'; text: string; at: number };

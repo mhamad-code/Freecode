@@ -12,7 +12,7 @@
     "test:visual": "playwright test",
     "serve:dist": "node scripts/serve-dist.mjs",
     "check:bundle": "node scripts/check-bundle.mjs",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test -c playwright.e2e.config.ts"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

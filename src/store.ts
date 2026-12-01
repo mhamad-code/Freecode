@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  AgentSnapshot,
   AssistantMessage,
   AssistantTurn,
   ChangedFile,
@@ -30,6 +31,7 @@ import { NoWorkingModelError } from './lib/modelProbe';
 import { translate } from './lib/i18n';
 import { isMockMode } from './lib/modelCatalog';
 import type { PermissionMode } from './engine/agent/permissions';
+import type { ChatMessage } from './engine/providers/types';
 import { ERROR_HINT, ProviderError } from './engine/providers/errors';
 import { removeFile, syncFile } from './runtime/workspace';
 import { removeProjectFiles } from './lib/projectBridge';
@@ -273,6 +275,8 @@ interface AppStore {
   setEffort: (e: Effort) => void;
   send: (text: string) => void;
   stop: () => void;
+  /** Continues a turn that a reload interrupted, from its saved state. */
+  resumeTurn: (turnId: string) => void;
   respondPermission: (decision: 'allow-once' | 'allow-always' | 'deny') => void;
   toggleTurn: (turnId: string, collapsed: boolean) => void;
 
@@ -601,7 +605,7 @@ export const useStore = create<AppStore>((set, get) => ({
             };
           }),
         }));
-        await runLive(sid, turnId, text, mode, session.model, token, set, get);
+        await runLive(sid, turnId, text, mode, session.model, token, set, get, undefined, toHistory(session.messages));
         return;
       }
       if (token !== runToken) return;
@@ -651,6 +655,31 @@ export const useStore = create<AppStore>((set, get) => ({
       }).map((x) => (x.id === sid ? { ...x, status: 'idle' as const } : x)),
     }));
     get().toast('Run stopped');
+  },
+
+  resumeTurn: (turnId) => {
+    const st = get();
+    const sid = st.activeSessionId;
+    const session = st.sessions.find((s) => s.id === sid);
+    const message = session?.messages.find(
+      (m): m is AssistantMessage => m.kind === 'assistant' && m.turn.id === turnId,
+    );
+    if (!session || !message || !message.turn.agent || message.turn.running) return;
+    const agent = message.turn.agent;
+    const token = ++runToken;
+    set((s) => ({
+      sessions: patchTurn(s.sessions, sid, turnId, (t) => {
+        t.running = true;
+        t.interrupted = false;
+        t.final = '';
+        t.error = undefined;
+        t.permission = undefined;
+        t.collapsed = false;
+        t.startedAt = Date.now();
+        t.durationMs = undefined;
+      }).map((x) => (x.id === sid ? { ...x, status: 'running' as const } : x)),
+    }));
+    void runLive(sid, turnId, '', session.mode, session.model, token, set, get, agent);
   },
 
   respondPermission: (decision) => {
@@ -1380,6 +1409,16 @@ async function runScenario(
   }
 }
 
+/** The text of every earlier message, so the agent keeps the conversation. */
+function toHistory(messages: Message[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const message of messages) {
+    if (message.kind === 'user') out.push({ role: 'user', text: message.text });
+    else if (message.turn.final) out.push({ role: 'assistant', text: message.turn.final });
+  }
+  return out;
+}
+
 async function runLive(
   sid: string,
   turnId: string,
@@ -1389,6 +1428,8 @@ async function runLive(
   token: number,
   set: (fn: (s: AppStore) => Partial<AppStore>) => void,
   get: () => AppStore,
+  resume?: AgentSnapshot,
+  history?: ChatMessage[],
 ) {
   const alive = () => token === runToken;
   const controller = new AbortController();
@@ -1429,6 +1470,16 @@ async function runLive(
       lang: get().lang,
       permissionMode,
       files: get().fileContents,
+      history,
+      resume,
+      onAgentState: (state) => {
+        if (!alive()) return;
+        set((s) => ({
+          sessions: patchTurn(s.sessions, sid, turnId, (t) => {
+            t.agent = state;
+          }),
+        }));
+      },
       onFileWrite: (path, contents) => {
         if (!alive()) return;
         get().writeProjectFile(path, contents);
@@ -1518,6 +1569,8 @@ async function runLive(
         t.collapsed = true;
         t.permission = undefined;
         t.durationMs = Date.now() - t.startedAt;
+        t.agent = undefined;
+        t.interrupted = false;
       }).map((x) => (x.id === sid ? { ...x, status: 'idle' as const } : x)),
     }));
   } catch (err) {

@@ -63,7 +63,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isSession = (value: unknown): value is Session =>
   isRecord(value) && typeof value.id === 'string' && Array.isArray(value.messages);
 
-/** A running turn cannot survive a reload: it becomes a stopped turn. */
+/** A running turn cannot survive a reload: it becomes a resumable turn. */
 function normalizeSessions(sessions: Session[]): Session[] {
   return sessions.filter(isSession).map((session) => {
     const idle = session.status === 'running' || session.status === 'waiting';
@@ -78,8 +78,13 @@ function normalizeSessions(sessions: Session[]): Session[] {
           turn: {
             ...message.turn,
             running: false,
-            collapsed: true,
+            // An interrupted turn stays open: its resume card is inside this
+            // section, and a collapsed section cannot be clicked.
+            collapsed: !message.turn.agent,
             permission: undefined,
+            // The saved agent messages let the user continue instead of
+            // starting the turn over; finished tools are never re-run.
+            interrupted: Boolean(message.turn.agent),
             durationMs: message.turn.durationMs ?? Date.now() - message.turn.startedAt,
           },
         };

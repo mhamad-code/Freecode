@@ -11,6 +11,7 @@ import {
   File,
   FilePen,
   Pencil,
+  Play,
   Plug,
   Shield,
   Sparkles,
@@ -299,6 +300,31 @@ function CheckpointMarker({ turn }: { turn: AssistantTurn }) {
   );
 }
 
+function ResumeCard({ turn }: { turn: AssistantTurn }) {
+  const { t } = useI18n();
+  const resume = useStore((s) => s.resumeTurn);
+  if (!turn.interrupted || !turn.agent) return null;
+  const finished = Object.keys(turn.agent.completed).length;
+  return (
+    <div
+      className="my-3 rounded-xl px-3 py-2.5"
+      style={{ border: '1px solid var(--border)', background: 'var(--elevated)' }}
+      role="status"
+    >
+      <div className="flex items-center gap-2 font-semibold text-[14px]">
+        <Play size={16} style={{ color: 'var(--accent)' }} />
+        {t('chat.interrupted')}
+      </div>
+      <p className="text-[13px] text-[var(--muted)] mt-1">
+        {t('chat.interruptedHint', { count: finished })}
+      </p>
+      <Btn size="sm" variant="outline" className="mt-2.5" onClick={() => resume(turn.id)}>
+        {t('chat.resume')}
+      </Btn>
+    </div>
+  );
+}
+
 function RecoveryCard({ turn }: { turn: AssistantTurn }) {
   const { t } = useI18n();
   const restore = useStore((s) => s.restoreCheckpoint);
@@ -476,7 +502,9 @@ function AssistantMessage({ turn }: { turn: AssistantTurn }) {
   const dur = turn.durationMs ?? now - turn.startedAt;
   const header = turn.running
     ? t('chat.workingFor', { time: fmtDur(dur) })
-    : turn.stopped
+    : turn.interrupted
+      ? t('chat.interruptedHeader')
+      : turn.stopped
       ? t('chat.stopped', { time: fmtDur(dur) })
       : t('chat.workedFor', { time: fmtDur(dur) });
 
@@ -523,6 +551,7 @@ function AssistantMessage({ turn }: { turn: AssistantTurn }) {
             </div>
           ) : null}
           <ErrorBlock turn={turn} />
+          <ResumeCard turn={turn} />
           <RecoveryCard turn={turn} />
         </div>
       </div>

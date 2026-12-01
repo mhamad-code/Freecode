@@ -34,6 +34,11 @@ export const en = {
   'chat.workedFor': 'Worked for {time}',
   'chat.workingFor': 'Working for {time}',
   'chat.stopped': 'Stopped after {time}',
+  'chat.interrupted': 'This run was interrupted by a reload',
+  'chat.interruptedHeader': 'Interrupted',
+  'chat.interruptedHint':
+    'Continue from the saved state. {count} finished tool calls are kept and will not run again.',
+  'chat.resume': 'Resume run',
   'chat.useSuggestion': 'Use suggestion',
   'chat.thinking': 'Thinking…',
   'chat.placeholder': 'Describe what you want to build or change…',
@@ -647,6 +652,11 @@ export const ar: Dict = {
   'chat.workedFor': 'عمل لمدة {time}',
   'chat.workingFor': 'يعمل منذ {time}',
   'chat.stopped': 'توقف بعد {time}',
+  'chat.interrupted': 'توقف التشغيل بسبب إعادة تحميل الصفحة',
+  'chat.interruptedHeader': 'متوقف مؤقتاً',
+  'chat.interruptedHint':
+    'أكمل من الحالة المحفوظة. {count} أداة منتهية محفوظة ولن تُشغَّل مرة أخرى.',
+  'chat.resume': 'استئناف التشغيل',
   'chat.useSuggestion': 'استخدم الاقتراح',
   'chat.thinking': 'يفكر…',
   'chat.placeholder': 'صف ما تريد بناءه أو تغييره…',

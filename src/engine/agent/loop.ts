@@ -6,7 +6,7 @@ export interface AgentTool {
   description: string;
   parameters: Record<string, unknown>;
   risk: Risk;
-  run: (args: Record<string, unknown>) => Promise<string>;
+  run: (args: Record<string, unknown>, ctx: { signal?: AbortSignal }) => Promise<string>;
 }
 
 export type AgentEvent =
@@ -41,6 +41,11 @@ export interface RunOptions {
   }) => Promise<'allow' | 'deny'>;
   onEvent?: (event: AgentEvent) => void;
   signal?: AbortSignal;
+  /** Results of tool calls that already ran (by call id); they are never re-run. */
+  completed?: Record<string, string>;
+  /** Called with the full message list after each step and each tool result. */
+  onMessages?: (messages: ChatMessage[]) => void;
+  onToolDone?: (callId: string, output: string) => void;
 }
 
 export interface RunResult {
@@ -92,6 +97,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       text: result.text,
       toolCalls: result.toolCalls.length ? result.toolCalls : undefined,
     });
+    opts.onMessages?.(messages);
 
     if (result.endedEarly) emit({ type: 'notice', text: 'The stream ended early.' });
 
@@ -102,6 +108,13 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
 
     let repeated = false;
     for (const call of result.toolCalls) {
+      // A resumed turn must not repeat work that already finished before the
+      // reload: its stored result is replayed to the model instead.
+      const already = opts.completed?.[call.id];
+      if (already !== undefined) {
+        messages.push({ role: 'tool', toolCallId: call.id, text: already });
+        continue;
+      }
       const args = parseArgs(call.arguments);
       const signature = `${call.name}:${JSON.stringify(args)}`;
       const seen = (calls.get(signature) ?? 0) + 1;
@@ -163,13 +176,18 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
 
       emit({ type: 'tool_start', name: tool.name, args });
       try {
-        const output = await tool.run(args);
+        const output = await tool.run(args, { signal: opts.signal });
         emit({ type: 'tool_end', name: tool.name, ok: true, result: output });
         messages.push({ role: 'tool', toolCallId: call.id, text: output });
+        opts.onToolDone?.(call.id, output);
+        opts.onMessages?.(messages);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         emit({ type: 'tool_end', name: tool.name, ok: false, result: message });
         messages.push({ role: 'tool', toolCallId: call.id, text: `Error: ${message}` });
+        opts.onToolDone?.(call.id, `Error: ${message}`);
+        opts.onMessages?.(messages);
+        if (opts.signal?.aborted) return { messages, text: '', steps: steps + 1, stopped: true };
       }
     }
 
