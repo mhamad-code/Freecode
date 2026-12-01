@@ -18,6 +18,8 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
+import { commandMatches } from '../lib/commands';
+import { contextBreakdown } from '../lib/contextWindow';
 import {
   buildCatalog,
   flattenCatalog,
@@ -77,13 +79,23 @@ export function Composer() {
   const setEffort = useStore((s) => s.setEffort);
   const toast = useStore((s) => s.toast);
   const usage = useStore((s) => s.sessionUsage);
+  const lastAssistant = [...session.messages].reverse().find((m) => m.kind === 'assistant');
+  const lastAgent =
+    lastAssistant && lastAssistant.kind === 'assistant'
+      ? lastAssistant.turn.context ?? lastAssistant.turn.agent
+      : undefined;
+  const breakdown = contextBreakdown(lastAgent, { messages: session.messages });
   const skills = useStore((s) => s.skills);
+  const activeSkill = useStore((s) => s.activeSkill);
+  const setActiveSkill = useStore((s) => s.setActiveSkill);
   const files = useStore((s) => s.files);
   const [text, setText] = useState(session.draft);
   const [menu, setMenu] = useState<'slash' | 'mention' | null>(null);
   const [dictating, setDictating] = useState(false);
   const [drag, setDrag] = useState(false);
-  const [contextOpen, setContextOpen] = useState(false);
+  const contextOpen = useStore((s) => s.contextOpen);
+  const setContextOpen = useStore((s) => s.setContextOpen);
+  const compactSession = useStore((s) => s.compactSession);
   const [error, setError] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
   const [showAll, setShowAll] = useState(false);
@@ -207,6 +219,7 @@ export function Composer() {
   const submit = (value?: string) => {
     const v = (value ?? text).trim();
     if (!v) return;
+    setContextOpen(false);
     if (running) {
       enqueue(v);
       setText('');
@@ -248,12 +261,21 @@ export function Composer() {
                 key={s.id}
                 type="button"
                 className="chip"
-                onClick={() => { setText((v) => `${v}${v ? ' ' : ''}/${s.id} `); ref.current?.focus(); }}
+                aria-pressed={activeSkill === s.id}
+                style={
+                  activeSkill === s.id
+                    ? { borderColor: 'var(--accent)', color: 'var(--text)' }
+                    : undefined
+                }
+                onClick={() => setActiveSkill(activeSkill === s.id ? null : s.id)}
               >
                 <Sparkles size={14} />
                 {s.name}
               </button>
             ))}
+            {!skills.some((s) => s.enabled) ? (
+              <span className="text-[13px] text-[var(--muted)]">{t('composer.noSkills')}</span>
+            ) : null}
           </div>
         ) : null}
 
@@ -335,9 +357,21 @@ export function Composer() {
               mobileSheet
               closeOnSelect
               panelClassName="p-1.5"
-              label={menu === 'slash' ? 'Skills' : 'Files'}
+              label={menu === 'slash' ? t('composer.commands') : t('composer.files')}
             >
-                {(menu === 'slash' ? skills.map((s) => ({ key: s.id, name: s.name, desc: s.description, badge: 'Skill' })) : files.slice(0, 6).map((f) => ({ key: f.path, name: f.name, desc: f.path, badge: 'File' }))).map((row) => (
+                {(menu === 'slash'
+                  ? [
+                      ...commandMatches(text).map((c) => ({
+                        key: `cmd-${c.name}`,
+                        name: c.name,
+                        desc: c.description,
+                        badge: t('composer.commands'),
+                      })),
+                      ...skills
+                        .filter((s) => s.enabled)
+                        .map((s) => ({ key: s.id, name: s.name, desc: s.description, badge: 'Skill' })),
+                    ].slice(0, 9)
+                  : files.slice(0, 6).map((f) => ({ key: f.path, name: f.name, desc: f.path, badge: t('composer.files') }))).map((row) => (
                   <button
                     key={row.key}
                     type="button"
@@ -517,7 +551,7 @@ export function Composer() {
               </div>
             </Popover>
 
-            <ContextRing pct={usage.context} onOpen={() => setContextOpen((v) => !v)} />
+            <ContextRing pct={usage.context} onOpen={() => setContextOpen(!contextOpen)} />
 
             {contextOpen ? (
               <div
@@ -525,15 +559,37 @@ export function Composer() {
                 style={{ borderRadius: 14 }}
               >
                 <div className="text-[14px] font-semibold">
-                  Context {usage.context}% used · {usage.tokens}k tokens
+                  {t('context.title')} · {usage.context}%
                 </div>
-                <div className="text-[13px] text-[var(--muted)] mt-1">Cost this session ${usage.cost.toFixed(2)}</div>
+                {lastAgent ? (
+                  <div className="mt-2 flex flex-col gap-1">
+                    {breakdown.sections.map((section) => (
+                      <div key={section.key} className="flex items-center justify-between gap-2 text-[12.5px]">
+                        <span className="text-[var(--muted)]">
+                          {t(`context.${section.key}`)}
+                          {section.note ? <span className="text-[var(--faint)]"> · {section.note}</span> : null}
+                        </span>
+                        <span className="font-mono" dir="ltr">{section.tokens.toLocaleString()}</span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between gap-2 text-[12.5px] pt-1" style={{ borderTop: '1px solid var(--line)' }}>
+                      <span>{t('context.total')}</span>
+                      <span className="font-mono" dir="ltr">
+                        {breakdown.total.toLocaleString()} {t('context.of', { window: breakdown.window.toLocaleString() })}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[12.5px] text-[var(--muted)] mt-1">{t('context.none')}</p>
+                )}
+                <div className="text-[12px] text-[var(--faint)] mt-1.5">{t('context.estimated')}</div>
                 <Btn
                   size="sm"
                   variant="outline"
                   className="mt-2.5 w-full"
-                  disabled
-                  title={t('composer.compactUnavailable')}
+                  disabled={Boolean(session.compaction)}
+                  title={session.compaction ? t('slash.compacted') : t('composer.compact')}
+                  onClick={() => { compactSession(); setContextOpen(false); }}
                 >
                   {t('composer.compact')}
                 </Btn>

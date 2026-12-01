@@ -22,6 +22,7 @@ import { buildCatalog, findModel, flattenCatalog, pickDefaultModel } from './mod
 import { NoWorkingModelError, recordHealth, resolveWorkingModel } from './modelProbe';
 import { translate, type Lang } from './i18n';
 import { recordRequest } from './requestCounter';
+import { recordUsage } from './usageLog';
 import { getLiteSetting } from './liteMode';
 import { unifiedPatch } from './diff';
 import { headContents } from './localGit';
@@ -46,6 +47,12 @@ export interface LiveTurnOptions {
   files?: Record<string, string>;
   /** Called after a write/edit tool lands, so the store can show it at once. */
   onFileWrite?: (path: string, contents: string) => void;
+  /** Project instructions: AGENTS.md, .freecode/rules.md and global ones. */
+  instructions?: string;
+  /** Enabled skills, advertised so the model knows when to load one. */
+  skills?: { name: string; description: string }[];
+  /** The skill the user selected in Skills mode (its body is mandatory). */
+  skillBody?: { name: string; body: string };
   /** Earlier user/assistant text, so the agent keeps the conversation. */
   history?: ChatMessage[];
   /** Persisted state of an interrupted turn; continues instead of restarting. */
@@ -240,6 +247,30 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
       },
     },
     {
+      name: 'use_skill',
+      description: `Load the full instructions of an enabled skill before following it. Skills: ${(opts.skills ?? []).map((s) => s.name).join(', ') || 'none enabled'}.`,
+      parameters: {
+        type: 'object',
+        properties: { name: { type: 'string' } },
+        required: ['name'],
+      },
+      risk: 'low',
+      run: async (args) => {
+        const { useStore } = await import('../store');
+        const { skillByName } = await import('./skills');
+        const state = useStore.getState();
+        const name = String(args.name ?? '').trim();
+        const skill = skillByName(state.skills, name);
+        if (!skill || !skill.enabled) {
+          throw new Error(
+            `No enabled skill named "${name}". Enabled: ${state.skills.filter((s) => s.enabled).map((s) => s.name).join(', ') || 'none'}.`,
+          );
+        }
+        state.markSkillUsed(skill.id);
+        return skill.body ?? skill.description;
+      },
+    },
+    {
       name: 'run_command',
       description:
         'Run a command in the browser runtime. Only node, npm and npx are available; no shell pipes or &&.',
@@ -406,6 +437,9 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         permissionMode: opts.permissionMode,
         mode: opts.mode,
         locale: opts.lang,
+        instructions: opts.instructions,
+        skills: opts.skills,
+        skillBody: opts.skillBody,
       });
   const baseMessages: ChatMessage[] = opts.resume
     ? opts.resume.messages.map((message) => ({ ...message }))
@@ -415,9 +449,26 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         { role: 'user', text: opts.text },
       ];
   const completed: Record<string, string> = { ...(opts.resume?.completed ?? {}) };
+  const systemChars = opts.resume ? (opts.resume.systemChars ?? 0) : system.length;
+  const instructionChars = (opts.instructions ?? '').length;
+  const toolChars = lite
+    ? 0
+    : JSON.stringify(
+        tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        })),
+      ).length;
   let latest: ChatMessage[] = baseMessages;
   const publishState = () =>
-    opts.onAgentState?.({ messages: latest.map((message) => ({ ...message })), completed: { ...completed } });
+    opts.onAgentState?.({
+      messages: latest.map((message) => ({ ...message })),
+      completed: { ...completed },
+      systemChars,
+      toolChars,
+      instructionChars,
+    });
   publishState();
   const messages: ChatMessage[] = lite
     ? toLiteRequest({ model: choice.modelId, messages: baseMessages }).messages
@@ -454,15 +505,27 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         emitted = true;
         onDelta(delta);
       };
+      /** Every real request is logged for the Usage screen. */
+      const chatLogged = async (next: typeof request) => {
+        const result = await registry.chat(choice.providerId, next, emit);
+        recordUsage({
+          provider: choice.providerId,
+          model: choice.modelId,
+          input: result.usage?.inTok ?? 0,
+          output: result.usage?.outTok ?? 0,
+          cached: result.usage?.cacheTok ?? 0,
+        });
+        return result;
+      };
       try {
-        return await registry.chat(choice.providerId, request, emit);
+        return await chatLogged(request);
       } catch (err) {
         const reduced = lite ? liteReducedRetry(shaped, err, emitted) : null;
         if (reduced) {
           // A free tier can reserve the requested output budget against a small
           // allowance; ask for less instead of failing the turn.
           opts.onEvent({ type: 'banner', text: translate(opts.lang, 'lite.reduced') });
-          return registry.chat(choice.providerId, reduced, emit);
+          return chatLogged(reduced);
         }
         if (replyOnly || !(err instanceof ProviderError) || err.code !== 'unsupported-tools') {
           throw err;
@@ -476,11 +539,12 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
           }),
         );
         opts.onEvent({ type: 'banner', text: translate(opts.lang, 'model.replyOnly') });
-        return registry.chat(
-          choice.providerId,
-          { ...req, model: choice.modelId, tools: undefined, toolChoice: undefined },
-          emit,
-        );
+        return chatLogged({
+          ...req,
+          model: choice.modelId,
+          tools: undefined,
+          toolChoice: undefined,
+        });
       }
     },
   });

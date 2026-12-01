@@ -709,6 +709,10 @@ export function MessageList() {
   const { t } = useI18n();
   const messages = useStore((s) => s.sessions.find((x) => x.id === s.activeSessionId)?.messages ?? []);
   const running = useStore((s) => s.sessions.find((x) => x.id === s.activeSessionId)?.status === 'running');
+  const compaction = useStore(
+    (s) => s.sessions.find((x) => x.id === s.activeSessionId)?.compaction,
+  );
+  const clearCompaction = useStore((s) => s.clearCompaction);
   const ref = useRef<HTMLDivElement>(null);
   const [showScroll, setShowScroll] = useState(false);
   const near = useRef(true);
@@ -750,6 +754,26 @@ export function MessageList() {
                 <AssistantMessage key={m.id} turn={m.turn} />
               ),
             )}
+            {compaction ? (
+              <div
+                className="my-3 rounded-xl px-3 py-2.5"
+                style={{ border: '1px dashed var(--line-strong)' }}
+                role="status"
+              >
+                <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+                  <History size={15} />
+                  {t('chat.compacted')}
+                </div>
+                <p className="text-[12.5px] text-[var(--muted)] mt-1">{t('chat.compactedBody')}</p>
+                <button
+                  type="button"
+                  className="text-[12.5px] mt-1.5 text-[var(--accent)] hover:underline"
+                  onClick={() => clearCompaction()}
+                >
+                  {t('chat.uncompact')}
+                </button>
+              </div>
+            ) : null}
             {running ? (
               <div className="flex items-center gap-2 py-2 text-[13.5px] text-[var(--muted)]">
                 <Square size={13} style={{ color: 'var(--accent)' }} />

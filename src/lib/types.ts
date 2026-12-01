@@ -39,6 +39,10 @@ export type Permission = {
 export interface AgentSnapshot {
   messages: ChatMessage[];
   completed: Record<string, string>;
+  /** Characters of the real system prompt, tool schemas and instructions. */
+  systemChars?: number;
+  toolChars?: number;
+  instructionChars?: number;
 }
 
 export interface AssistantTurn {
@@ -60,6 +64,8 @@ export interface AssistantTurn {
   recovery?: { changed: number };
   /** Persisted agent state for a turn that a reload interrupted. */
   agent?: AgentSnapshot;
+  /** The last real context the model saw, kept for the context window panel. */
+  context?: AgentSnapshot;
   /** True when the tab was closed mid-turn and the state above can continue. */
   interrupted?: boolean;
 }
@@ -81,6 +87,11 @@ export interface Session {
   model: string;
   effort: Effort;
   updatedAt: number;
+  /**
+   * A local summary used only for the model's context. UI messages are never
+   * deleted, and the summary is ignored as soon as the conversation changes.
+   */
+  compaction?: { text: string; upTo: number; at: number };
 }
 
 export type ToolTabKind =
@@ -182,6 +193,11 @@ export interface Skill {
   enabled: boolean;
   scope: 'global' | 'project';
   used: number;
+  /** The full SKILL.md body, loaded by the agent through use_skill. */
+  body?: string;
+  source?: 'builtin' | 'user' | 'github';
+  license?: string;
+  installedAt?: number;
 }
 
 export interface McpTool {

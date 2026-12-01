@@ -23,6 +23,11 @@ import type {
 } from './lib/types';
 import type { ScenarioStep } from './lib/mock/scenario';
 import { uid } from './lib/ids';
+import { builtinSkills } from './lib/builtinSkills';
+import { loadSkills, saveSkills, skillPromptList } from './lib/skills';
+import { collectInstructions } from './lib/instructions';
+import { buildSummary, historyForModel } from './lib/contextWindow';
+import { parseCommand } from './lib/commands';
 import { EMPTY_GIT, EMPTY_USAGE } from './lib/empty';
 import { INTEGRATION_CATALOG } from './lib/integrations';
 import type { Lang } from './lib/i18n';
@@ -348,8 +353,24 @@ interface AppStore {
   connectIntegration: (id: string, account: string) => void;
   disconnectAccount: (id: string, accountId: string) => void;
   skills: Skill[];
+  /** The skill picked in Skills mode; its body is mandatory for the turn. */
+  activeSkill: string | null;
   toggleSkill: (id: string) => void;
-  addSkill: (name: string, description: string) => void;
+  addSkill: (name: string, description: string, body?: string) => void;
+  installSkill: (skill: Skill) => void;
+  updateSkill: (id: string, patch: Partial<Skill>) => void;
+  removeSkill: (id: string) => void;
+  markSkillUsed: (id: string) => void;
+  setActiveSkill: (id: string | null) => void;
+  /** Global instructions appended after AGENTS.md and .freecode/rules.md. */
+  globalInstructions: string;
+  setGlobalInstructions: (text: string) => void;
+  /** Context-window breakdown popover (composer and /context). */
+  contextOpen: boolean;
+  setContextOpen: (open: boolean) => void;
+  /** Locally summarizes earlier messages for the model (never deletes them). */
+  compactSession: () => void;
+  clearCompaction: () => void;
   mcp: McpServer[];
   toggleMcp: (id: string) => void;
   toggleMcpTool: (serverId: string, tool: string) => void;
@@ -460,7 +481,8 @@ export const useStore = create<AppStore>((set, get) => ({
       gitIndex: {},
       gitHunkState: {},
       integrations: INTEGRATION_CATALOG,
-      skills: [],
+      skills: builtinSkills(),
+      activeSkill: null,
       mcp: [],
       usage: EMPTY_USAGE,
       sessionUsage: { context: 0, cost: 0, tokens: 0 },
@@ -544,6 +566,71 @@ export const useStore = create<AppStore>((set, get) => ({
   send: (raw) => {
     const text = raw.trim();
     if (!text) return;
+    const command = parseCommand(text);
+    if (command) {
+      const lang = get().lang;
+      switch (command.name) {
+        case 'compact':
+          get().compactSession();
+          return;
+        case 'context':
+          set({ contextOpen: true });
+          return;
+        case 'new':
+          get().newSession();
+          return;
+        case 'skills':
+          window.location.assign('/settings/skills');
+          return;
+        case 'mode': {
+          const mode = command.args[0] as Mode;
+          if (!['build', 'plan', 'mission', 'skills'].includes(mode)) {
+            get().toast(translate(lang, 'slash.modeUsage'));
+            return;
+          }
+          get().setSessionMode(mode);
+          return;
+        }
+        case 'model': {
+          const id = command.args.join(' ').trim();
+          if (!id) {
+            get().toast(translate(lang, 'slash.modelUsage'));
+            return;
+          }
+          get().setModel(id);
+          return;
+        }
+        case 'review':
+          queueMicrotask(() =>
+            get().send(
+              'Review the current changes in this project: read the diff, list real problems by file and line, and do not change code unless I ask.',
+            ),
+          );
+          return;
+        case 'export':
+          void (async () => {
+            const state = get();
+            const [{ archiveName, buildArchive, downloadArchive }, { exportCheckpoints }] =
+              await Promise.all([import('./lib/archive'), import('./lib/checkpoints')]);
+            const name = archiveName();
+            downloadArchive(
+              name,
+              buildArchive({
+                settings: state.settings,
+                activeSessionId: state.activeSessionId,
+                sessions: state.sessions,
+                checkpoints: exportCheckpoints(),
+                files: state.fileContents,
+              }),
+            );
+            state.toast(translate(lang, 'settings.archiveSaved', { name }));
+          })();
+          return;
+        default:
+          get().toast(translate(lang, 'slash.unknown', { name: command.name }));
+          return;
+      }
+    }
     const st = get();
     const sid = st.activeSessionId;
     const session = st.sessions.find((s) => s.id === sid);
@@ -605,7 +692,18 @@ export const useStore = create<AppStore>((set, get) => ({
             };
           }),
         }));
-        await runLive(sid, turnId, text, mode, session.model, token, set, get, undefined, toHistory(session.messages));
+        await runLive(
+          sid,
+          turnId,
+          text,
+          mode,
+          session.model,
+          token,
+          set,
+          get,
+          undefined,
+          toHistory(session.messages, session.compaction),
+        );
         return;
       }
       if (token !== runToken) return;
@@ -1240,10 +1338,107 @@ export const useStore = create<AppStore>((set, get) => ({
           : i,
       ),
     })),
-  skills: [],
-  toggleSkill: (id) => set((s) => ({ skills: s.skills.map((k) => (k.id === id ? { ...k, enabled: !k.enabled } : k)) })),
-  addSkill: (name, description) =>
-    set((s) => ({ skills: [{ id: name, name, description, enabled: true, scope: 'project', used: 0 }, ...s.skills] })),
+  skills: loadSkills(),
+  activeSkill: null,
+  toggleSkill: (id) =>
+    set((s) => {
+      const skills = s.skills.map((k) =>
+        k.id === id ? { ...k, enabled: !k.enabled } : k,
+      );
+      saveSkills(skills);
+      return { skills };
+    }),
+  addSkill: (name, description, body) =>
+    set((s) => {
+      const skills = [
+        {
+          id: name,
+          name,
+          description,
+          enabled: true,
+          scope: 'project' as const,
+          used: 0,
+          body: body ?? `# ${name}\n\n${description}`,
+          source: 'user' as const,
+          installedAt: Date.now(),
+        },
+        ...s.skills.filter((k) => k.id !== name),
+      ];
+      saveSkills(skills);
+      return { skills, activeSkill: name };
+    }),
+  installSkill: (skill) =>
+    set((s) => {
+      const skills = [skill, ...s.skills.filter((k) => k.id !== skill.id)];
+      saveSkills(skills);
+      return { skills };
+    }),
+  updateSkill: (id, patch) =>
+    set((s) => {
+      const skills = s.skills.map((k) => (k.id === id ? { ...k, ...patch } : k));
+      saveSkills(skills);
+      return { skills };
+    }),
+  removeSkill: (id) =>
+    set((s) => {
+      // A built-in is disabled and left in Discover instead of disappearing.
+      const builtin = builtinSkills().find((k) => k.id === id);
+      const skills = builtin
+        ? s.skills.map((k) => (k.id === id ? { ...builtin } : k))
+        : s.skills.filter((k) => k.id !== id);
+      saveSkills(skills);
+      return { skills, activeSkill: s.activeSkill === id ? null : s.activeSkill };
+    }),
+  markSkillUsed: (id) =>
+    set((s) => {
+      const skills = s.skills.map((k) => (k.id === id ? { ...k, used: k.used + 1 } : k));
+      saveSkills(skills);
+      return { skills };
+    }),
+  setActiveSkill: (activeSkill) => set({ activeSkill }),
+  contextOpen: false,
+  setContextOpen: (contextOpen) => set({ contextOpen }),
+  compactSession: () => {
+    const state = get();
+    const session = state.sessions.find((s) => s.id === state.activeSessionId);
+    if (!session) return;
+    if (session.status === 'running') {
+      state.toast(translate(state.lang, 'slash.busy'));
+      return;
+    }
+    if (session.messages.length < 2) {
+      state.toast(translate(state.lang, 'slash.nothingToCompact'));
+      return;
+    }
+    const text = buildSummary(session.messages);
+    set((s) => ({
+      sessions: s.sessions.map((x) =>
+        x.id === session.id
+          ? { ...x, compaction: { text, upTo: x.messages.length, at: Date.now() } }
+          : x,
+      ),
+    }));
+    state.toast(translate(state.lang, 'slash.compacted'));
+  },
+  clearCompaction: () => {
+    const state = get();
+    set((s) => ({
+      sessions: s.sessions.map((x) =>
+        x.id === state.activeSessionId ? { ...x, compaction: undefined } : x,
+      ),
+    }));
+    state.toast(translate(state.lang, 'slash.compactionCleared'));
+  },
+  globalInstructions:
+    typeof localStorage === 'undefined' ? '' : localStorage.getItem('fc.instructions') ?? '',
+  setGlobalInstructions: (text) => {
+    try {
+      localStorage.setItem('fc.instructions', text);
+    } catch {
+      // storage unavailable
+    }
+    set({ globalInstructions: text });
+  },
   mcp: [],
   toggleMcp: (id) =>
     set((s) => ({
@@ -1410,7 +1605,14 @@ async function runScenario(
 }
 
 /** The text of every earlier message, so the agent keeps the conversation. */
-function toHistory(messages: Message[]): ChatMessage[] {
+function toHistory(
+  messages: Message[],
+  compaction?: { text: string; upTo: number },
+): ChatMessage[] {
+  return historyForModel(messages, compaction, plainHistory);
+}
+
+function plainHistory(messages: Message[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   for (const message of messages) {
     if (message.kind === 'user') out.push({ role: 'user', text: message.text });
@@ -1470,6 +1672,12 @@ async function runLive(
       lang: get().lang,
       permissionMode,
       files: get().fileContents,
+      instructions: collectInstructions(get().fileContents, get().globalInstructions).text,
+      skills: skillPromptList(get().skills),
+      skillBody: (() => {
+        const skill = get().skills.find((s) => s.id === get().activeSkill && s.enabled);
+        return skill ? { name: skill.name, body: skill.body ?? '' } : undefined;
+      })(),
       history,
       resume,
       onAgentState: (state) => {
@@ -1477,6 +1685,7 @@ async function runLive(
         set((s) => ({
           sessions: patchTurn(s.sessions, sid, turnId, (t) => {
             t.agent = state;
+            t.context = state;
           }),
         }));
       },

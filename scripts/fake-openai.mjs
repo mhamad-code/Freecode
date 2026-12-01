@@ -27,6 +27,8 @@ let callSeq = 0;
 const scenarioOf = (text) => {
   const lower = text.toLowerCase();
   if (lower.includes('notools')) return 'notools';
+  if (lower.includes('use the skill')) return 'skill';
+  if (lower.includes('plain')) return 'plain';
   if (lower.includes('deny')) return 'deny';
   if (lower.includes('reload')) return 'reload';
   if (lower.includes('stop')) return 'stop';
@@ -142,6 +144,7 @@ const server = createServer((req, res) => {
       lastUser,
       toolMessages,
       messageCount: messages.length,
+      system: messages.find((m) => m.role === 'system')?.content ?? '',
     });
 
     // The health probe is a tiny request; it must succeed before the turn.
@@ -155,6 +158,11 @@ const server = createServer((req, res) => {
       return;
     }
 
+    if (scenario === 'plain') {
+      textReply(res, 'Plain answer with context.');
+      return;
+    }
+
     // A reply-only turn (the app retried without tools).
     if (!tools.length) {
       textReply(res, 'Plain chat reply with no tools.');
@@ -164,6 +172,10 @@ const server = createServer((req, res) => {
     if (!toolMessages.length) {
       callSeq += 1;
       const id = `call_${callSeq}`;
+      if (scenario === 'skill') {
+        toolReply(res, id, 'use_skill', { name: 'debugging' });
+        return;
+      }
       if (scenario === 'stop') {
         toolReply(res, id, 'run_command', {
           command: 'node -e "setTimeout(()=>require(\'fs\').writeFileSync(\'marker.txt\',\'late\'),4000)"',
@@ -174,6 +186,12 @@ const server = createServer((req, res) => {
         path: 'notes.txt',
         content: 'hello from the fake model',
       });
+      return;
+    }
+
+    if (scenario === 'skill') {
+      const body = toolMessages[toolMessages.length - 1]?.content ?? '';
+      textReply(res, `SKILL LOADED: ${body.slice(0, 60).replace(/\s+/g, ' ')}`);
       return;
     }
 

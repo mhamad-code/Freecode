@@ -4,6 +4,8 @@ export interface PromptOptions {
   permissionMode: string;
   mode: 'build' | 'plan' | 'mission' | 'skills';
   instructions?: string;
+  /** Set when the user picked a skill in Skills mode: it is mandatory. */
+  skillBody?: { name: string; body: string };
   skills?: { name: string; description: string }[];
   locale?: string;
   now?: Date;
@@ -48,10 +50,15 @@ export function buildSystemPrompt(opts: PromptOptions): string {
   }
   if (opts.skills?.length) {
     sections.push(
-      `SKILLS\n${opts.skills
+      `SKILLS\nLoad a skill with the use_skill tool before following it.\n${opts.skills
         .slice(0, 40)
         .map((s) => `- ${s.name}: ${s.description}`)
         .join('\n')}`,
+    );
+  }
+  if (opts.skillBody) {
+    sections.push(
+      `SELECTED SKILL — ${opts.skillBody.name} (mandatory for this turn)\n${opts.skillBody.body.slice(0, 12_000)}`,
     );
   }
   sections.push(`Date: ${now.toISOString()}${opts.locale ? ` · Locale: ${opts.locale}` : ''}`);

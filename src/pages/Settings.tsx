@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FilePen,
   FolderCog,
   Gauge,
   Keyboard,
@@ -61,6 +62,16 @@ import {
   readArchive,
 } from '../lib/archive';
 import { applySnapshot } from '../lib/persist';
+import { AGENTS_TEMPLATE, INSTRUCTIONS_LIMIT, collectInstructions } from '../lib/instructions';
+import { usageCost, usageReport } from '../lib/usageLog';
+import type { Skill } from '../lib/types';
+import {
+  fetchSkillFromUrl,
+  parseSkillMd,
+  skillFromParsed,
+  toSkillMd,
+  validateSkillName,
+} from '../lib/skills';
 import { exportCheckpoints, treeFromContents } from '../lib/checkpoints';
 
 const TABS = [
@@ -456,7 +467,7 @@ function AppearanceTab() {
 
 /* ------------------------------- usage ------------------------------- */
 function Heatmap() {
-  const heat = useStore((s) => s.usage.heat);
+  const heat = usageReport().heat;
   const level = (m: number) =>
     m === 0
       ? 'color-mix(in srgb, var(--elevated) 80%, transparent)'
@@ -471,7 +482,7 @@ function Heatmap() {
     <div className="overflow-x-auto no-bar">
       <div className="grid grid-flow-col gap-[3px] w-max" style={{ gridTemplateRows: 'repeat(7, 14px)' }} role="img" aria-label="Activity heatmap">
         {heat.map((c) => (
-          <div key={c.date} className="ht-cell" style={{ background: level(c.minutes), width: 14, height: 14 }} title={`${c.date} · ${c.minutes} min`} />
+          <div key={c.date} className="ht-cell" style={{ background: level(c.minutes * 3), width: 14, height: 14 }} title={`${c.date} · ${c.minutes} requests`} />
         ))}
       </div>
     </div>
@@ -480,7 +491,8 @@ function Heatmap() {
 
 function UsageTab() {
   const { t } = useI18n();
-  const usage = useStore((s) => s.usage);
+  const usage = usageReport();
+  const cost = usageCost();
   const [range, setRange] = useState<'7d' | '30d' | '90d'>('7d');
   const messages = useCountUp(usage.messages);
   const streak = useCountUp(usage.streak.current);
@@ -488,6 +500,9 @@ function UsageTab() {
   return (
     <div className="max-w-[720px]">
       <PageTitle>{t('settings.usage')}</PageTitle>
+      <p className="text-[13px] text-[var(--muted)] -mt-2 mb-4" role="note">
+        {t('settings.usageFromLog', { count: usage.messages })} · {t('settings.estimatedCost', { cost: cost.toFixed(4) })}
+      </p>
 
       <div>
 
@@ -570,29 +585,116 @@ function SkillsTab() {
   const { t } = useI18n();
   const skills = useStore((s) => s.skills);
   const toggle = useStore((s) => s.toggleSkill);
-  const add = useStore((s) => s.addSkill);
+  const install = useStore((s) => s.installSkill);
+  const addSkill = useStore((s) => s.addSkill);
+  const update = useStore((s) => s.updateSkill);
+  const remove = useStore((s) => s.removeSkill);
   const toast = useStore((s) => s.toast);
   const [query, setQuery] = useState('');
-  const [create, setCreate] = useState(false);
+  const [dialog, setDialog] = useState<'discover' | 'create' | 'edit' | 'install' | null>(null);
+  const [target, setTarget] = useState<Skill | null>(null);
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
-  const shown = skills.filter((s) => s.name.includes(query.toLowerCase()));
+  const [body, setBody] = useState('');
+  const [md, setMd] = useState('');
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const shown = skills
+    .filter((s) => s.name.includes(query.toLowerCase()) || s.description.toLowerCase().includes(query.toLowerCase()))
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
+  const discoverable = skills.filter((s) => s.source === 'builtin' && !s.enabled);
+
+  const close = () => {
+    setDialog(null);
+    setTarget(null);
+    setName('');
+    setDesc('');
+    setBody('');
+    setMd('');
+    setUrl('');
+    setError(null);
+    setBusy(false);
+  };
+
+  const openEdit = (skill: Skill) => {
+    setTarget(skill);
+    setMd(toSkillMd(skill));
+    setError(null);
+    setDialog('edit');
+  };
+
+  const saveEdit = () => {
+    try {
+      const parsed = parseSkillMd(md);
+      if (!target) return;
+      update(target.id, {
+        name: parsed.name,
+        id: parsed.name,
+        description: parsed.description,
+        body: parsed.body,
+        license: parsed.license,
+        source: target.source === 'builtin' ? 'user' : target.source,
+      });
+      toast(t('settings.skillSaved'));
+      close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const upload = async (uploaded: File | undefined) => {
+    if (!uploaded) return;
+    try {
+      const text = await uploaded.text();
+      const parsed = parseSkillMd(text);
+      install(skillFromParsed(parsed, 'global', 'user'));
+      toast(t('settings.skillInstalled', { name: parsed.name }));
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const installFromUrl = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const skill = await fetchSkillFromUrl(url, { scope: 'global' });
+      install(skill);
+      toast(t('settings.skillInstalled', { name: skill.name }));
+      close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="max-w-[720px]">
       <div className="flex items-center gap-2">
         <PageTitle>{t('settings.skills')}</PageTitle>
-        <Tip label="Skills are reusable instructions the agent can load on demand." side="top">
+        <Tip label={t('settings.skillsHint')} side="top">
           <span className="text-[var(--faint)] mb-4">?</span>
         </Tip>
       </div>
       <div className="card p-4">
         <SearchInput value={query} onValueChange={setQuery} placeholder={t('settings.searchSkills')} />
-        <div className="flex gap-2 mt-3">
-          <Btn variant="inverse" disabled title={t('settings.discoverUnavailable')}>{t('settings.discover')}</Btn>
-          <Btn variant="inverse" onClick={() => setCreate(true)}>{t('settings.create')}</Btn>
-          <Btn variant="inverse" disabled title={t('settings.skillsUploadUnavailable')}>{t('settings.upload')}</Btn>
+        <div className="flex flex-wrap gap-2 mt-3">
+          <Btn variant="inverse" onClick={() => setDialog('discover')}>{t('settings.discover')}</Btn>
+          <Btn variant="inverse" onClick={() => setDialog('create')}>{t('settings.create')}</Btn>
+          <Btn variant="inverse" onClick={() => file.current?.click()}>{t('settings.upload')}</Btn>
+          <Btn variant="inverse" onClick={() => setDialog('install')}>{t('settings.installFromGithub')}</Btn>
+          <input
+            ref={file}
+            type="file"
+            accept=".md,text/markdown"
+            className="hidden"
+            onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ''; }}
+          />
         </div>
+        {error && !dialog ? <div className="text-[13px] mt-2" style={{ color: 'var(--danger)' }} role="alert">{error}</div> : null}
         <div className="mt-3 divide-y divide-[var(--line)]">
           {shown.map((s) => (
             <div key={s.id} className="py-3 flex items-start gap-3" style={{ opacity: s.enabled ? 1 : 0.6 }}>
@@ -600,33 +702,77 @@ function SkillsTab() {
                 <Sparkles size={18} className="text-[var(--muted)]" />
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[16.5px] font-semibold font-mono truncate" dir="ltr">{s.name}</span>
                   <Badge tone={s.scope === 'project' ? 'info' : 'neutral'}>{s.scope}</Badge>
+                  {s.source === 'github' ? <Badge tone="neutral">{t('settings.skillFromGithub')}</Badge> : null}
                 </div>
                 <p className="text-[14px] text-[var(--muted)] mt-0.5 leading-snug" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                   {s.description}
                 </p>
-                <div className="text-[12px] text-[var(--faint)] mt-1">Used {s.used} times</div>
+                <div className="text-[12px] text-[var(--faint)] mt-1">{t('settings.skillUsed', { count: s.used })}</div>
               </div>
               <div className="flex items-center gap-2 flex-none">
-                <Btn size="sm" variant="outline" disabled title={t('settings.skillEditUnavailable')}>{t('common.edit')}</Btn>
+                <button
+                  type="button"
+                  className="text-[12.5px] text-[var(--muted)] hover:text-[var(--text)]"
+                  onClick={() => update(s.id, { scope: s.scope === 'project' ? 'global' : 'project' })}
+                >
+                  {s.scope === 'project' ? t('settings.makeGlobal') : t('settings.makeProject')}
+                </button>
+                <Btn size="sm" variant="outline" onClick={() => openEdit(s)}>{t('common.edit')}</Btn>
+                {s.source !== 'builtin' ? (
+                  <Btn size="sm" variant="ghost" onClick={() => remove(s.id)}>{t('common.delete')}</Btn>
+                ) : null}
                 <Switch checked={s.enabled} onChange={() => toggle(s.id)} label={s.name} />
               </div>
             </div>
           ))}
+          {!shown.length ? <p className="py-6 text-[14px] text-[var(--muted)]">{t('settings.noSkills')}</p> : null}
         </div>
       </div>
 
       <Dialog
-        open={create}
-        onClose={() => setCreate(false)}
+        open={dialog === 'discover'}
+        onClose={close}
+        title={t('settings.discover')}
+        width={620}
+        footer={<Btn variant="ghost" onClick={close}>{t('common.close')}</Btn>}
+      >
+        <p className="text-[14px] text-[var(--muted)]">{t('settings.discoverHint')}</p>
+        <div className="mt-3 divide-y divide-[var(--line)] max-h-[420px] overflow-y-auto">
+          {discoverable.map((s) => (
+            <div key={s.id} className="py-3 flex items-start gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="font-mono text-[15px] font-semibold" dir="ltr">{s.name}</div>
+                <p className="text-[13.5px] text-[var(--muted)] mt-0.5">{s.description}</p>
+              </div>
+              <Btn size="sm" variant="primary" onClick={() => { install({ ...s, enabled: true, scope: 'project' }); toast(t('settings.skillInstalled', { name: s.name })); }}>
+                {t('settings.add')}
+              </Btn>
+            </div>
+          ))}
+          {!discoverable.length ? <p className="py-4 text-[14px] text-[var(--muted)]">{t('settings.allSkillsAdded')}</p> : null}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={dialog === 'create'}
+        onClose={close}
         title={t('settings.create')}
-        width={520}
+        width={560}
         footer={
           <>
-            <Btn variant="ghost" onClick={() => setCreate(false)}>{t('common.cancel')}</Btn>
-            <Btn variant="primary" disabled={!name.includes('-')} onClick={() => { add(name, desc || 'Project skill'); setCreate(false); setName(''); setDesc(''); toast(t('settings.skillCreated')); }}>
+            <Btn variant="ghost" onClick={close}>{t('common.cancel')}</Btn>
+            <Btn
+              variant="primary"
+              disabled={Boolean(validateSkillName(name)) || !desc.trim()}
+              onClick={() => {
+                addSkill(name, desc.trim(), body.trim() || `# ${name}\n\n${desc.trim()}`);
+                toast(t('settings.skillCreated'));
+                close();
+              }}
+            >
               {t('common.save')}
             </Btn>
           </>
@@ -634,19 +780,55 @@ function SkillsTab() {
       >
         <div className="flex flex-col gap-3">
           <div>
-            <label className="text-[13.5px] text-[var(--muted)]">Name (kebab-case)</label>
+            <label className="text-[13.5px] text-[var(--muted)]">{t('settings.skillName')}</label>
             <Input value={name} onValueChange={(v) => setName(v.toLowerCase().replace(/[^a-z0-9-]/g, '-'))} placeholder="my-skill" className="mt-1" />
-            {name && !name.includes('-') ? <div className="text-[12.5px] mt-1" style={{ color: 'var(--danger)' }}>Use at least one hyphen.</div> : null}
+            {validateSkillName(name) ? <div className="text-[12.5px] mt-1" style={{ color: 'var(--danger)' }}>{validateSkillName(name)}</div> : null}
           </div>
           <div>
-            <label className="text-[13.5px] text-[var(--muted)]">When to use it</label>
-            <Input value={desc} onValueChange={setDesc} placeholder="Review UI code for accessibility" className="mt-1" />
+            <label className="text-[13.5px] text-[var(--muted)]">{t('settings.skillWhen')}</label>
+            <Input value={desc} onValueChange={setDesc} placeholder={t('settings.skillWhenPlaceholder')} className="mt-1" />
           </div>
           <div>
-            <label className="text-[13.5px] text-[var(--muted)]">Instructions</label>
-            <textarea className="area mt-1" rows={5} defaultValue={'# My skill\n\n1. Read the changed files.\n2. Check against the guidelines.'} />
+            <label className="text-[13.5px] text-[var(--muted)]">{t('settings.skillBody')}</label>
+            <textarea className="area mt-1" rows={7} value={body} onChange={(e) => setBody(e.target.value)} placeholder={'# My skill\n\n1. Read the changed files.\n2. Check against the guidelines.'} />
           </div>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={dialog === 'edit'}
+        onClose={close}
+        title={target ? target.name : t('common.edit')}
+        width={620}
+        footer={
+          <>
+            <Btn variant="ghost" onClick={close}>{t('common.cancel')}</Btn>
+            <Btn variant="primary" onClick={saveEdit}>{t('common.save')}</Btn>
+          </>
+        }
+      >
+        <p className="text-[13px] text-[var(--muted)]">{t('settings.editSkillHint')}</p>
+        <textarea className="area mt-2 font-mono text-[13px]" rows={16} value={md} onChange={(e) => setMd(e.target.value)} dir="ltr" />
+        {error ? <div className="text-[13px] mt-2" style={{ color: 'var(--danger)' }} role="alert">{error}</div> : null}
+      </Dialog>
+
+      <Dialog
+        open={dialog === 'install'}
+        onClose={close}
+        title={t('settings.installFromGithub')}
+        width={560}
+        footer={
+          <>
+            <Btn variant="ghost" onClick={close}>{t('common.cancel')}</Btn>
+            <Btn variant="primary" disabled={!url.trim() || busy} onClick={() => void installFromUrl()}>
+              {busy ? t('settings.installing') : t('settings.install')}
+            </Btn>
+          </>
+        }
+      >
+        <p className="text-[14px] text-[var(--muted)]">{t('settings.installHint')}</p>
+        <Input value={url} onValueChange={setUrl} placeholder="https://github.com/owner/repo/tree/main/skills/my-skill" className="mt-2" />
+        {error ? <div className="text-[13px] mt-2" style={{ color: 'var(--danger)' }} role="alert">{error}</div> : null}
       </Dialog>
     </div>
   );
@@ -656,6 +838,12 @@ function SkillsTab() {
 function ProjectTab() {
   const { t } = useI18n();
   const toast = useStore((s) => s.toast);
+  const files = useStore((s) => s.fileContents);
+  const globalInstructions = useStore((s) => s.globalInstructions);
+  const setGlobalInstructions = useStore((s) => s.setGlobalInstructions);
+  const writeProjectFile = useStore((s) => s.writeProjectFile);
+  const openFile = useStore((s) => s.openFile);
+  const collected = collectInstructions(files, globalInstructions);
   const [script, setScript] = useState('npm install\nnpm run dev');
   const sessions = useStore((s) => s.sessions);
   const projects = Array.from(new Set(sessions.map((x) => x.project).filter(Boolean)));
@@ -667,6 +855,72 @@ function ProjectTab() {
   return (
     <div className="max-w-[720px]">
       <PageTitle>{t('settings.project')}</PageTitle>
+
+      <SectionTitle
+        icon={<FilePen size={18} />}
+        title={t('settings.instructions')}
+        help={t('settings.instructionsHint')}
+      />
+      <div className="card p-4 mt-2">
+        <div className="flex flex-wrap gap-2 text-[13px] text-[var(--muted)]">
+          <span>{t('settings.instructionsSources')}</span>
+          <Badge tone={files['AGENTS.md'] ? 'accent' : 'neutral'}>
+            AGENTS.md {files['AGENTS.md'] ? t('settings.agentsPresent') : t('settings.agentsMissing')}
+          </Badge>
+          <Badge tone={files['.freecode/rules.md'] ? 'accent' : 'neutral'}>.freecode/rules.md</Badge>
+        </div>
+        <label className="block text-[13.5px] text-[var(--muted)] mt-3" htmlFor="global-instructions">
+          {t('settings.globalInstructions')}
+        </label>
+        <textarea
+          id="global-instructions"
+          value={globalInstructions}
+          onChange={(e) => setGlobalInstructions(e.target.value)}
+          className="area mt-1.5"
+          rows={5}
+          placeholder={t('settings.globalInstructionsPlaceholder')}
+        />
+        <div className="flex flex-wrap items-center gap-2 mt-2">
+          <Btn
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              writeProjectFile('AGENTS.md', AGENTS_TEMPLATE);
+              toast(t('settings.templateInserted'));
+            }}
+          >
+            {files['AGENTS.md'] ? t('settings.resetAgentsTemplate') : t('settings.useAgentsTemplate')}
+          </Btn>
+          {files['AGENTS.md'] ? (
+            <Btn size="sm" variant="ghost" onClick={() => openFile('AGENTS.md')}>
+              {t('settings.openAgents')}
+            </Btn>
+          ) : null}
+          <Btn
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (!files['.freecode/rules.md']) {
+                writeProjectFile('.freecode/rules.md', '# Project rules\n\n- Keep changes small and verified.\n');
+              }
+              openFile('.freecode/rules.md');
+            }}
+          >
+            {t('settings.rulesFile')}
+          </Btn>
+          <span className="ms-auto text-[12.5px] text-[var(--faint)]">
+            {t('settings.instructionsLimit', {
+              used: collected.bytes.toLocaleString(),
+              limit: INSTRUCTIONS_LIMIT.toLocaleString(),
+            })}
+          </span>
+        </div>
+        {collected.truncated ? (
+          <p className="text-[13px] mt-2" style={{ color: 'var(--warning)' }} role="status">
+            {t('settings.instructionsTruncated')}
+          </p>
+        ) : null}
+      </div>
 
       <Menu
         width={260}
