@@ -131,8 +131,9 @@ Known gap after F0: the agent's in-memory `ProjectFS` starts empty, so the agent
 ## Deployment log (Cloudflare Pages `freecode-2j3.pages.dev`)
 
 - `efca4af7` — source `d6ac853` (F4).
+- `713e804a` — source `f40b5f2` (F8 part 2), production, 2026-12-02, uploaded with `wrangler pages deploy dist --project-name freecode --branch main`. Checked over HTTP after deploy: `https://freecode-2j3.pages.dev` serves `assets/index-DZ7S1586.js`, and 21 of the 23 files in `dist/` are byte-identical by MD5 (the two exceptions are `_headers` and `_redirects`, which Pages consumes instead of serving — they fall through to the SPA HTML). COOP `same-origin`, COEP `credentialless`, the report-only CSP, `nosniff` and the referrer policy are all present; `/settings`, `/privacy`, `/about`, `/support` and `/integrations` answer `200 text/html`; a missing asset still returns the SPA fallback (`200 text/html`). Not clicked through in a browser after this deploy.
 - `4037c7d7` — source `bfcb774` (F5 + F8 part 1), production, 2026-12-01. Checked over HTTP after deploy: served `index.html` references the same two entry assets as `dist/index.html`, all nine `dist/assets/*` files match by MD5, COOP/COEP headers present, `/settings` 200. Not clicked through in a browser after this deploy; the same `dist/` passed the Playwright E2E suite (9/9) before upload.
 
 ## Next
 
-F8 is done in two parts: part 1 (skills, instructions, slash commands, compaction, context window, usage log) and part 2 (MCP client, integrations with real probes, five templates, Share/Privacy/About, CSP Report-Only, provider request log, skills in IndexedDB and in `.freecode`). Next: F9 authentication, then F10 QA. Nothing was deployed in this session.
+F8 is done in two parts: part 1 (skills, instructions, slash commands, compaction, context window, usage log) and part 2 (MCP client, integrations with real probes, five templates, Share/Privacy/About, CSP Report-Only, provider request log, skills in IndexedDB and in `.freecode`). Next: F9 authentication, then F10 QA. F8 part 2 was pushed to `main` (`f40b5f2`, GitHub Actions build green) and deployed to Cloudflare Pages as `713e804a` in this session.
