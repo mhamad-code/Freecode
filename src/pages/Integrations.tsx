@@ -70,7 +70,7 @@ export default function Integrations() {
                           <Badge tone="warning">{t('integrations.needsReconnect')}</Badge>
                         ) : null}
                         {a.status === 'reauth' ? <Badge tone="warning">{t('integrations.needsReconnect')}</Badge> : null}
-                        {a.status === 'error' ? <Badge tone="danger">Error</Badge> : null}
+                        {a.status === 'error' ? <Badge tone="danger">{t('common.error')}</Badge> : null}
                       </div>
                       <div className="text-[13px] text-[var(--muted)] mt-0.5 whitespace-nowrap">
                         {t('integrations.connectedOn', { date: new Date(a.connectedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) })}

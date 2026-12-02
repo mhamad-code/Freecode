@@ -39,6 +39,7 @@ const inline = (text: string): ReactNode[] => {
 };
 
 export function Markdown({ text }: { text: string }) {
+  const { t } = useI18n();
   const lines = text.split('\n');
   const out: ReactNode[] = [];
   let list: { ordered: boolean; items: string[] } | null = null;
@@ -81,7 +82,7 @@ export function Markdown({ text }: { text: string }) {
           </pre>
           <button
             type="button"
-            aria-label="Copy code"
+            aria-label={t('chat.copyCode')}
             onClick={() => void navigator.clipboard?.writeText(code.join('\n'))}
             className="absolute top-2 end-2 opacity-0 group-hover/code:opacity-100 transition-opacity grid place-items-center w-7 h-7 rounded-md"
             style={{ background: 'var(--elevated)', border: '1px solid var(--line)' }}
@@ -785,7 +786,7 @@ export function MessageList() {
       </div>
       <button
         type="button"
-        aria-label="Scroll to bottom"
+        aria-label={t('chat.scrollBottom')}
         onClick={() => {
           const el = ref.current;
           if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });

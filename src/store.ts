@@ -23,6 +23,15 @@ import type {
 } from './lib/types';
 import type { ScenarioStep } from './lib/mock/scenario';
 import { uid } from './lib/ids';
+import {
+  NOTIFICATION_CAP,
+  clearStoredNotifications,
+  deleteStoredNotification,
+  persistNotification,
+  syncNotificationChrome,
+  unreadCount,
+  type AppNotification,
+} from './lib/notifications';
 import { builtinSkills } from './lib/builtinSkills';
 import { saveSkills, skillPromptList } from './lib/skills';
 import { parseMcpServersJson, readMcpHeader, saveMcpHeader, testMcpServer } from './lib/mcp';
@@ -87,6 +96,8 @@ export interface Settings {
   transparency: number;
   reduceMotion: boolean;
   accent: string;
+  /** Compact (default) or Comfortable (×1.1) interface scale. */
+  interfaceSize: 'compact' | 'comfortable';
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -274,6 +285,10 @@ interface AppStore {
   closeSession: (id: string) => void;
   deleteAllChats: () => void;
   renameSession: (id: string, title: string) => void;
+  duplicateSession: (id: string) => string | null;
+  togglePinSession: (id: string) => void;
+  toggleArchiveSession: (id: string) => void;
+  setSessionProject: (id: string, project: string) => void;
   moveSession: (id: string, delta: number) => void;
   /** Drops every message after this one, keeping the conversation readable. */
   truncateFromMessage: (id: string) => void;
@@ -407,6 +422,14 @@ interface AppStore {
   toasts: ToastItem[];
   toast: (text: string, action?: string, onAction?: () => void) => void;
   dismissToast: (id: string) => void;
+  notifications: AppNotification[];
+  hydrateNotifications: (list: AppNotification[]) => void;
+  pushNotification: (n: AppNotification) => void;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  dismissNotification: (id: string) => void;
+  clearNotifications: () => void;
+  resolveSessionNotifications: (sessionId: string) => void;
   seek: string | null;
   setSeek: (v: string | null) => void;
   activityFilter: string;
@@ -454,6 +477,7 @@ export const useStore = create<AppStore>((set, get) => ({
     transparency: 78,
     reduceMotion: false,
     accent: '',
+    interfaceSize: 'compact',
   },
   setSetting: (k, v) =>
     set((s) => ({ settings: { ...s.settings, [k]: v } })),
@@ -533,6 +557,65 @@ export const useStore = create<AppStore>((set, get) => ({
   paletteOpen: false,
   setPalette: (paletteOpen) => set({ paletteOpen }),
 
+  notifications: [],
+  hydrateNotifications: (list) => {
+    const sorted = [...list].sort((a, b) => b.at - a.at).slice(0, NOTIFICATION_CAP);
+    syncNotificationChrome(unreadCount(sorted));
+    set({ notifications: sorted });
+  },
+  pushNotification: (n) => {
+    set((s) => {
+      const list = [n, ...s.notifications].slice(0, NOTIFICATION_CAP);
+      syncNotificationChrome(unreadCount(list));
+      return { notifications: list };
+    });
+    void persistNotification(n);
+    // An explicit opt-in only; the permission is requested when it is enabled.
+    if (get().settings.desktopNotifications && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(translate(get().lang, n.titleKey, n.vars), {
+          body: n.bodyKey ? translate(get().lang, n.bodyKey, n.vars) : undefined,
+          tag: n.id,
+        });
+      } catch {
+        // No notification permission for this origin.
+      }
+    }
+  },
+  markNotificationRead: (id) =>
+    set((s) => {
+      const list = s.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
+      syncNotificationChrome(unreadCount(list));
+      return { notifications: list };
+    }),
+  markAllNotificationsRead: () => {
+    set((s) => {
+      const list = s.notifications.map((n) => ({ ...n, read: true }));
+      syncNotificationChrome(0);
+      for (const n of list) void persistNotification(n);
+      return { notifications: list };
+    });
+  },
+  dismissNotification: (id) => {
+    set((s) => {
+      const list = s.notifications.filter((n) => n.id !== id);
+      syncNotificationChrome(unreadCount(list));
+      return { notifications: list };
+    });
+    void deleteStoredNotification(id);
+  },
+  clearNotifications: () => {
+    set({ notifications: [] });
+    syncNotificationChrome(0);
+    void clearStoredNotifications();
+  },
+  resolveSessionNotifications: (sessionId) =>
+    set((s) => ({
+      notifications: s.notifications.map((n) =>
+        n.sessionId === sessionId && !n.resolved ? { ...n, resolved: true, read: true } : n,
+      ),
+    })),
+
   sessions: [initialSession],
   activeSessionId: initialSession.id,
   setActiveSession: (id) => {
@@ -559,6 +642,59 @@ export const useStore = create<AppStore>((set, get) => ({
   },
   renameSession: (id, title) =>
     set((st) => ({ sessions: st.sessions.map((s) => (s.id === id ? { ...s, title: title || 'Untitled' } : s)) })),
+  duplicateSession: (id) => {
+    const src = get().sessions.find((s) => s.id === id);
+    if (!src) return null;
+    const copy: Session = {
+      ...src,
+      id: uid(),
+      title: `${src.title === 'New chat' ? translate(get().lang, 'tab.newChat') : src.title} (${translate(get().lang, 'session.copySuffix')})`,
+      status: 'idle',
+      queued: [],
+      pinned: false,
+      archived: false,
+      updatedAt: Date.now(),
+      messages: src.messages.map((m) =>
+        m.kind === 'user'
+          ? { ...m, id: uid() }
+          : {
+              ...m,
+              id: uid(),
+              turn: {
+                ...m.turn,
+                id: uid(),
+                running: false,
+                permission: undefined,
+                agent: undefined,
+                interrupted: false,
+              },
+            },
+      ),
+    };
+    set((st) => ({ sessions: [...st.sessions, copy], activeSessionId: copy.id, drawerOpen: false }));
+    return copy.id;
+  },
+  togglePinSession: (id) =>
+    set((st) => ({ sessions: st.sessions.map((s) => (s.id === id ? { ...s, pinned: !s.pinned } : s)) })),
+  toggleArchiveSession: (id) =>
+    set((st) => {
+      const target = st.sessions.find((s) => s.id === id);
+      if (!target) return {};
+      const archived = !target.archived;
+      const sessions = st.sessions.map((s) => (s.id === id ? { ...s, archived, pinned: archived ? false : s.pinned } : s));
+      const active = st.activeSessionId === id && archived;
+      const fallback = sessions.find((s) => !s.archived && s.id !== id);
+      if (active) {
+        const fresh = fallback ? null : newChatSession();
+        return {
+          sessions: fresh ? [...sessions, fresh] : sessions,
+          activeSessionId: fallback ? fallback.id : fresh!.id,
+        };
+      }
+      return { sessions };
+    }),
+  setSessionProject: (id, project) =>
+    set((st) => ({ sessions: st.sessions.map((s) => (s.id === id ? { ...s, project: project.trim() } : s)) })),
   moveSession: (id, delta) =>
     set((st) => {
       const index = st.sessions.findIndex((s) => s.id === id);
@@ -1817,6 +1953,11 @@ async function runLive(
   };
 
   const modeMap: Record<string, PermissionMode> = {
+    // Canonical ids plus the English labels older profiles stored.
+    ask: 'ask',
+    risky: 'risky',
+    'allow-all': 'allow-all',
+    'read-only': 'read-only',
     'Ask every time': 'ask',
     'Ask for risky actions only': 'risky',
     'Allow all in this project': 'allow-all',
@@ -1871,6 +2012,17 @@ async function runLive(
             t.permission = perm;
           }).map((x) => (x.id === sid ? { ...x, status: 'waiting' as const } : x)),
         }));
+        get().pushNotification({
+          id: uid(),
+          kind: 'permission',
+          titleKey: 'notif.permissionTitle',
+          bodyKey: 'notif.permissionBody',
+          vars: { title: get().sessions.find((x) => x.id === sid)?.title ?? translate(get().lang, 'tab.newChat') },
+          at: Date.now(),
+          read: false,
+          sessionId: sid,
+          actionKey: 'notif.review',
+        });
         const decision = await new Promise<'allow-once' | 'allow-always' | 'deny'>((resolve) =>
           permissionWaiters.set(perm.id, resolve),
         );
@@ -1945,6 +2097,18 @@ async function runLive(
         t.interrupted = false;
       }).map((x) => (x.id === sid ? { ...x, status: 'idle' as const } : x)),
     }));
+    get().resolveSessionNotifications(sid);
+    get().pushNotification({
+      id: uid(),
+      kind: 'finished',
+      titleKey: 'notif.finishedTitle',
+      bodyKey: 'notif.finishedBody',
+      vars: { title: get().sessions.find((x) => x.id === sid)?.title ?? translate(get().lang, 'tab.newChat') },
+      at: Date.now(),
+      read: false,
+      sessionId: sid,
+      actionKey: 'notif.openChat',
+    });
   } catch (err) {
     if (!alive()) return;
     const code = err instanceof ProviderError ? err.code : 'network';
@@ -1982,6 +2146,20 @@ async function runLive(
         t.recovery = changed && !stopped ? { changed } : undefined;
       }).map((x) => (x.id === sid ? { ...x, status: stopped ? ('idle' as const) : ('error' as const) } : x)),
     }));
+    get().resolveSessionNotifications(sid);
+    if (!stopped) {
+      get().pushNotification({
+        id: uid(),
+        kind: 'error',
+        titleKey: 'notif.errorTitle',
+        bodyKey: 'notif.errorBody',
+        vars: { title: get().sessions.find((x) => x.id === sid)?.title ?? translate(get().lang, 'tab.newChat') },
+        at: Date.now(),
+        read: false,
+        sessionId: sid,
+        actionKey: 'notif.openChat',
+      });
+    }
   } finally {
     liveControllers.delete(turnId);
     drainQueue(get);

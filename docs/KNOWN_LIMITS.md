@@ -215,3 +215,22 @@ Not verified / still missing:
 - **Templates were only rendered, not clicked through**: each was viewed once at desktop width; the Lumen cart button, the Slate sidebar search and any navigation inside the templates were not exercised. They are 2–3 static files each, with no build step.
 - **CSP is Report-Only.** Nothing is blocked, no report endpoint is configured, and the violations seen in the console (Cloudflare beacon, stackblitz frame) are logged only.
 - **Request-log rows were not produced in the browser** (no provider turn was run there); the row format and redaction are unit-tested. Skills surviving `.freecode` export/import is unit-tested, not clicked through the ZIP.
+
+## S1 — UI polish (this session)
+
+Verified in this workspace:
+
+- `npx tsc -b` clean; `GH= npx vitest run` **256 passed, 2 skipped** (39 files; new `arTextHygiene.test.ts` 2 tests, `modelCatalog.test.ts` still green); `npm run build` + `node scripts/check-bundle.mjs` clean (entry `index-BBthPZVY.js`, 756.75 kB / **229.54 kB gzip**, under the 250 kB budget; `CodeEditor` 192.86 kB gzip and `XTerm` 85.77 kB gzip stay lazy).
+- Cloud Chromium on the production build (`scripts/serve-dist.mjs`, `crossOriginIsolated === true`) at 390 × 844 and 320 × 780: `scrollWidth` equals the viewport on Home, Chats and Settings in EN and AR; the drawer measures 260 px inside a 336 px panel (clipped by the panel, rail and tabs visible); the notification centre opens with its empty state; `data-density` is `compact` and switches to `comfortable`.
+- Console after those runs: no application errors (only the report-only CSP notice for the Cloudflare beacon, a deprecated `apple-mobile-web-app-capable` meta warning, and a manifest request the preview proxy first answered 403 then 200).
+
+Not verified / still missing:
+
+- **The S1 Playwright suite was not run.** Chromium on this runner cannot load `libglib-2.0.so.0` (no root, empty apt lists), so tooltip timing (tap never opens, long-press opens then auto-hides), computed hover/`:active` depths, the reduced-motion assertion, keyboard navigation and the contrast checks are unexercised. They are implemented, not proven by a test here.
+- **Screenshot matrix incomplete**: four screenshots at 390 px only (Home EN, Drawer EN, Settings General AR, Chats AR). No desktop width, no Light/Alpine/Ember themes, no Files/Terminal/Overview/Integrations/Skills/Project settings captures. `docs/verification/ui-polish.md` is the table.
+- **Tilt** is on Sites template cards and theme presets only; integration cards still have no tilt.
+- **Tab content does not cross-fade** and the segmented control indicator does not slide; route fade + list stagger + drawer/popover/toast motion are in.
+- **Settings** were migrated through shared cards/rows and the CSS layout, not re-read screen by screen: Providers, MCP and Data were not visually audited after the change.
+- **Share & support** keeps its own sheet; only the drawer footer got safe-area padding.
+- **Contrast across all 13 themes** was not recomputed after the token changes.
+- **Notifications were never populated by a real run in the browser** (the cloud profile has no provider): the centre's empty state, filters, buttons and badge were checked; push/persist/resolve are covered by the store code and the IndexedDB schema, not by a browser turn.

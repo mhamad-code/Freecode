@@ -5,12 +5,14 @@ import { useI18n } from '../lib/i18n';
 import { applyTheme } from '../themes/registry';
 import { Drawer, CommandPalette, Rail, TopBar } from '../components/Shell';
 import { ToastHost, useMedia } from '../components/ui';
+import { syncNotificationChrome } from '../lib/notifications';
 import Workspace from '../pages/Workspace';
 import Settings from '../pages/Settings';
 import Integrations from '../pages/Integrations';
 import Connect from '../pages/Connect';
 import Sites from '../pages/Sites';
 import Support from '../pages/Support';
+import Chats from '../pages/Chats';
 import Privacy from '../pages/Privacy';
 import About from '../pages/About';
 
@@ -43,6 +45,21 @@ function useLanguage() {
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
+}
+
+/** Compact (default) or Comfortable: one attribute drives the whole scale. */
+function useInterfaceSize() {
+  const size = useStore((s) => s.settings.interfaceSize);
+  useEffect(() => {
+    document.documentElement.dataset.density = size === 'comfortable' ? 'comfortable' : 'compact';
+  }, [size]);
+}
+
+function useNotificationChrome() {
+  const unread = useStore((s) => s.notifications.filter((n) => !n.read).length);
+  useEffect(() => {
+    syncNotificationChrome(unread);
+  }, [unread]);
 }
 
 function useShortcuts() {
@@ -94,6 +111,7 @@ function Chrome({ children }: { children: React.ReactNode }) {
     return ['alpine', 'dune', 'tide', 'blossom', 'ember'].includes(id);
   });
   const isWide = useMedia('(min-width: 1024px)');
+  const pathname = useLocation().pathname;
   return (
     <div
       className="h-[100dvh] flex flex-col overflow-hidden"
@@ -103,21 +121,24 @@ function Chrome({ children }: { children: React.ReactNode }) {
       <div className="flex-1 min-h-0 flex">
         <Rail />
         <main
-          className="flex-1 min-w-0 overflow-hidden flex flex-col"
+          className="relative flex-1 min-w-0 overflow-hidden flex flex-col"
           style={{
             background: 'var(--panel)',
             border: '1px solid var(--line)',
-            borderRadius: 18,
+            borderRadius: 'var(--r-2xl)',
             marginInlineEnd: isWide ? 8 : 6,
             marginBottom: 8,
             backdropFilter: isGlass ? 'blur(var(--glass-blur))' : undefined,
             WebkitBackdropFilter: isGlass ? 'blur(var(--glass-blur))' : undefined,
           }}
         >
-          {children}
+          <div key={pathname} className="route-in flex-1 min-h-0 flex flex-col">
+            {children}
+          </div>
+          {/* The drawer lives inside the panel: the rail and the session tabs stay visible. */}
+          <Drawer />
         </main>
       </div>
-      <Drawer />
       <CommandPalette />
       <ToastHost />
     </div>
@@ -132,14 +153,12 @@ function SettingsRoute() {
 
 function Inner() {
   const navigate = useNavigate();
-  useEffect(() => {
-    document.title = 'Freecode';
-  }, []);
   return (
     <Routes>
       <Route path="/" element={<Workspace />} />
       <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
       <Route path="/settings/*" element={<SettingsRoute />} />
+      <Route path="/chats" element={<Chats />} />
       <Route path="/integrations" element={<Integrations />} />
       <Route path="/sites" element={<Sites />} />
       <Route path="/support" element={<Support />} />
@@ -164,6 +183,8 @@ function Inner() {
 export default function App() {
   useApplyTheme();
   useLanguage();
+  useInterfaceSize();
+  useNotificationChrome();
   useShortcuts();
   const lang = useI18n().lang;
   return (

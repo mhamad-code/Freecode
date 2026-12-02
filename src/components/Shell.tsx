@@ -1,49 +1,35 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   ArrowUpRight,
+  Archive,
   ChevronDown,
-  Copy,
-  CircleHelp,
   Command as CommandIcon,
+  Download,
   Folder,
-  FolderPlus,
-  Gift,
-  Grid2x2,
-  Home,
-  Hourglass,
   LayoutPanelLeft,
-  LayoutPanelTop,
-  PanelLeftClose,
   PanelRightOpen,
+  Pencil,
+  Pin,
   Plus,
   Rocket,
-  Search,
   Settings,
   Settings2,
-  Sparkles,
   SquarePen,
   SquareTerminal,
   FolderOpen,
-  Flame,
   X,
-  BookOpen,
-  Keyboard,
-  Bug,
   MessageCircle,
-  LogOut,
   Palette,
-  Languages,
-  UserCircle,
   Files,
   ListTree,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
-import { THEMES } from '../themes/registry';
 import { buildFilesZip, downloadArchive } from '../lib/archive';
-import { Btn, IBtn, Kbd, Logo, Menu, MenuItem, Segmented, Tip } from './ui';
+import { Btn, IBtn, Kbd, Menu, MenuItem, Segmented } from './ui';
+import { downloadChat } from '../lib/chatExport';
 
 /* ------------------------------- top bar ------------------------------- */
 export function TopBar() {
@@ -57,9 +43,21 @@ export function TopBar() {
   const close = useStore((s) => s.closeSession);
   const newSession = useStore((s) => s.newSession);
   const rename = useStore((s) => s.renameSession);
+  const duplicate = useStore((s) => s.duplicateSession);
+  const togglePin = useStore((s) => s.togglePinSession);
+  const toggleArchive = useStore((s) => s.toggleArchiveSession);
+  const setProject = useStore((s) => s.setSessionProject);
+  const toast = useStore((s) => s.toast);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const navigateHome = () => navigate('/');
+  const activeSession = sessions.find((s) => s.id === activeId);
+  const projects = Array.from(new Set(sessions.map((s) => s.project).filter(Boolean)));
+
+  /** One chat as a Markdown file: readable outside Freecode, no secrets. */
+  const exportChat = (s: Parameters<typeof downloadChat>[0]) => {
+    toast(t('sessionmenu.exported', { name: downloadChat(s) }));
+  };
 
   return (
     <div className="flex items-stretch gap-1.5 ps-2 pe-2 shrink-0" style={{ height: 56, paddingTop: 'env(safe-area-inset-top)' }}>
@@ -146,6 +144,68 @@ export function TopBar() {
               >
                 <X size={13} />
               </button>
+              {active ? (
+                <span onClick={(e) => e.stopPropagation()}>
+                  <Menu
+                    width={236}
+                    trigger={
+                      <button
+                        type="button"
+                        className="close"
+                        aria-label={t('sessionmenu.label')}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                    }
+                  >
+                    <MenuItem
+                      icon={<Pencil size={15} />}
+                      onClick={() => {
+                        setRenaming(activeId);
+                        setDraft(activeSession?.title ?? '');
+                      }}
+                    >
+                      {t('sessionmenu.rename')}
+                    </MenuItem>
+                    <MenuItem icon={<Files size={15} />} onClick={() => duplicate(activeId)}>
+                      {t('sessionmenu.duplicate')}
+                    </MenuItem>
+                    <MenuItem icon={<Pin size={15} />} onClick={() => togglePin(activeId)}>
+                      {activeSession?.pinned ? t('sessionmenu.unpin') : t('sessionmenu.pin')}
+                    </MenuItem>
+                    <div className="drawer-group-label ps-2.5">{t('sessionmenu.move')}</div>
+                    <MenuItem onClick={() => setProject(activeId, '')}>{t('sessionmenu.noProject')}</MenuItem>
+                    {projects.map((p) => (
+                      <MenuItem key={p} onClick={() => setProject(activeId, p)}>
+                        <span dir="auto">{p}</span>
+                      </MenuItem>
+                    ))}
+                    <div className="my-1 h-px" style={{ background: 'var(--line)' }} />
+                    <MenuItem
+                      icon={<Archive size={15} />}
+                      onClick={() => {
+                        toggleArchive(activeId);
+                        toast(t('sessionmenu.archived'));
+                      }}
+                    >
+                      {activeSession?.archived ? t('sessionmenu.unarchive') : t('sessionmenu.archive')}
+                    </MenuItem>
+                    <MenuItem icon={<Download size={15} />} onClick={() => activeSession && exportChat(activeSession)}>
+                      {t('sessionmenu.export')}
+                    </MenuItem>
+                    <MenuItem
+                      icon={<X size={15} />}
+                      danger
+                      onClick={() => {
+                        close(activeId);
+                      }}
+                    >
+                      {t('sessionmenu.delete')}
+                    </MenuItem>
+                  </Menu>
+                </span>
+              ) : null}
             </div>
           );
         })}
@@ -165,308 +225,8 @@ export function TopBar() {
   );
 }
 
-/* ------------------------------- rail ------------------------------- */
-export function Rail() {
-  const { t } = useI18n();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const streak = useStore((s) => s.usage.streak);
-  const setTheme = useStore((s) => s.setTheme);
-  const themeId = useStore((s) => s.themeId);
-  const lang = useStore((s) => s.lang);
-  const setLang = useStore((s) => s.setLang);
-  const path = location.pathname;
-  const active = (p: string) => path === p || (p !== '/' && path.startsWith(p));
-
-  return (
-    <nav className="w-[52px] shrink-0 flex flex-col items-center justify-between py-2" aria-label="Main">
-      <div className="flex flex-col items-center gap-1.5">
-        <Tip label={t('nav.home')}>
-          <IBtn label={t('nav.home')} active={path === '/'} onClick={() => navigate('/')}>
-            <Home size={22} strokeWidth={path === '/' ? 2.2 : 1.7} />
-          </IBtn>
-        </Tip>
-        <Tip label={t('nav.sites')}>
-          <IBtn label={t('nav.sites')} active={active('/sites')} onClick={() => navigate('/sites')}>
-            <LayoutPanelTop size={22} strokeWidth={active('/sites') ? 2.2 : 1.7} />
-          </IBtn>
-        </Tip>
-        <Tip label={t('nav.integrations')}>
-          <span className="relative">
-            <IBtn label={t('nav.integrations')} active={active('/integrations')} onClick={() => navigate('/integrations')}>
-              <Grid2x2 size={22} strokeWidth={active('/integrations') ? 2.2 : 1.7} />
-            </IBtn>
-            <span className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full" style={{ background: 'var(--accent)' }} />
-          </span>
-        </Tip>
-        <Tip label={t('nav.settings')}>
-          <IBtn label={t('nav.settings')} active={active('/settings')} onClick={() => navigate('/settings/general')}>
-            <Settings size={22} strokeWidth={active('/settings') ? 2.4 : 1.7} />
-          </IBtn>
-        </Tip>
-        <Menu
-          width={250}
-          align="start"
-          trigger={
-            <Tip label={t('nav.rewards')}>
-              <IBtn label={t('nav.rewards')}>
-                <Gift size={22} />
-              </IBtn>
-            </Tip>
-          }
-        >
-          <div className="px-2 py-1">
-            <div className="text-[15px] font-semibold px-1 py-1">{t('share.title')}</div>
-            <MenuItem icon={<Copy size={16} />} onClick={() => { void navigator.clipboard?.writeText(window.location.origin); useStore.getState().toast(t('share.linkCopied')); }}>
-              {t('share.copyLink')}
-            </MenuItem>
-            <MenuItem icon={<Bug size={16} />} onClick={() => navigate('/support')}>
-              {t('share.report')}
-            </MenuItem>
-            <MenuItem icon={<Sparkles size={16} />} onClick={() => navigate('/about')}>
-              {t('about.title')}
-            </MenuItem>
-            <div className="flex items-center gap-2 mt-2 px-1 text-[13.5px] text-[var(--muted)]">
-              <Flame size={15} /> <span>{t('drawer.streak', { n: streak.current })}</span>
-            </div>
-          </div>
-        </Menu>
-      </div>
-      <div className="flex flex-col items-center gap-1.5">
-        <Menu
-          width={240}
-          align="start"
-          trigger={
-            <IBtn label={t('nav.help')} className="w-9 h-9 text-[var(--faint)]">
-              <CircleHelp size={20} />
-            </IBtn>
-          }
-        >
-          <MenuItem icon={<BookOpen size={16} />} onClick={() => navigate('/support')}>{t('support.title')}</MenuItem>
-          <MenuItem icon={<Keyboard size={16} />} shortcut="?" onClick={() => navigate('/settings/keyboard')}>
-            {t('support.shortcuts')}
-          </MenuItem>
-          <MenuItem icon={<Bug size={16} />} onClick={() => navigate('/support')}>{t('support.reportIssue')}</MenuItem>
-          <MenuItem icon={<Sparkles size={16} />} onClick={() => navigate('/about')}>{t('about.title')}</MenuItem>
-          <MenuItem icon={<MessageCircle size={16} />} onClick={() => navigate('/privacy')}>{t('privacy.title')}</MenuItem>
-        </Menu>
-        <Menu
-          width={250}
-          align="start"
-          trigger={
-            <button
-              type="button"
-              aria-label="Account"
-              className="w-9 h-9 rounded-[10px] grid place-items-center text-[15px] font-semibold"
-              style={{
-                background: 'var(--elevated)',
-                border: '1.5px solid var(--line-strong)',
-                boxShadow: '0 2px 0 var(--edge)',
-              }}
-            >
-              <UserCircle size={19} />
-            </button>
-          }
-        >
-          <MenuItem icon={<UserCircle size={16} />} onClick={() => navigate('/settings/account')}>
-            {t('settings.account')}
-          </MenuItem>
-          <MenuItem icon={<Hourglass size={16} />} onClick={() => navigate('/settings/usage')}>
-            {t('settings.usage')}
-          </MenuItem>
-          <MenuItem icon={<Palette size={16} />} onClick={() => navigate('/settings/appearance')}>
-            Theme
-          </MenuItem>
-          <div className="px-2 py-1.5 flex items-center justify-between text-[13.5px] text-[var(--muted)]">
-            <span className="flex items-center gap-2">
-              <Languages size={15} /> Language
-            </span>
-            <Segmented
-              value={lang}
-              onChange={(v) => setLang(v)}
-              options={[
-                { value: 'en', label: 'EN' },
-                { value: 'ar', label: 'ع' },
-              ]}
-            />
-          </div>
-          <div className="px-2 pt-1 pb-2">
-            <div className="text-[12.5px] text-[var(--muted)] mb-1.5">Theme</div>
-            <div className="grid grid-cols-6 gap-1.5">
-              {THEMES.filter((x) => ['dark', 'light', 'ember', 'violet', 'lagoon', 'graphite'].includes(x.id)).map((th) => (
-                <button
-                  key={th.id}
-                  type="button"
-                  onClick={() => setTheme(th.id)}
-                  aria-label={th.label}
-                  className="w-6 h-6 rounded-md"
-                  style={{
-                    background: th.tokens.bg,
-                    border: `1.5px solid ${themeId === th.id ? 'var(--accent)' : 'var(--line-strong)'}`,
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-          <MenuItem icon={<LogOut size={16} />} danger disabled reason={t('account.signOutUnavailable')}>
-            {t('account.signOut')}
-          </MenuItem>
-        </Menu>
-      </div>
-    </nav>
-  );
-}
-
-/* ------------------------------- drawer ------------------------------- */
-export function Drawer() {
-  const { t } = useI18n();
-  const drawerOpen = useStore((s) => s.drawerOpen);
-  const setDrawer = useStore((s) => s.setDrawer);
-  const sessions = useStore((s) => s.sessions);
-  const projects = Array.from(new Set(sessions.map((s) => s.project).filter(Boolean)));
-  const streak = useStore((s) => s.usage.streak);
-  const activeId = useStore((s) => s.activeSessionId);
-  const setActive = useStore((s) => s.setActiveSession);
-  const newSession = useStore((s) => s.newSession);
-  const [projectsOpen, setProjectsOpen] = useState(true);
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    if (!drawerOpen) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setDrawer(false);
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [drawerOpen, setDrawer]);
-
-  if (!drawerOpen) return null;
-  const shown = sessions;
-
-  return (
-    <div className="fixed inset-0 z-[60]">
-      <div className="absolute inset-0 animate-[fadeUp_.18s_ease]" style={{ background: 'var(--scrim)' }} onClick={() => setDrawer(false)} aria-hidden />
-      <aside
-        aria-label="Sidebar"
-        className="absolute inset-y-0 left-0 w-[min(86vw,340px)] flex flex-col animate-[drawerIn_.26s_cubic-bezier(.2,.8,.2,1)]"
-        style={{ background: 'var(--panel-2)', borderRight: '1px solid var(--line)', paddingTop: 'env(safe-area-inset-top)' }}
-      >
-        <style>{`@keyframes drawerIn{from{transform:translateX(-100%)}to{transform:none}}`}</style>
-        <div className="flex items-center gap-2 px-4 pt-4 pb-3">
-          <Logo size={28} />
-          <span className="text-[21px] font-bold tracking-[-0.01em]">Freecode</span>
-          <div className="ms-auto flex items-center gap-1">
-            <IBtn label={t('drawer.search')} className="w-8 h-8" onClick={() => useStore.getState().setPalette(true)}>
-              <Search size={19} />
-            </IBtn>
-            <IBtn label={t('drawer.collapse')} className="w-8 h-8" onClick={() => setDrawer(false)}>
-              <PanelLeftClose size={19} />
-            </IBtn>
-          </div>
-        </div>
-
-        <div className="flex flex-col px-2">
-          <DrawerRow icon={<SquarePen size={20} />} label={t('drawer.newChat')} onClick={() => { newSession(); navigate('/'); }} />
-          <DrawerRow icon={<FolderPlus size={20} />} label={t('drawer.newProject')} disabled reason={t('drawer.newProjectUnavailable')} />
-        </div>
-
-        <div className="px-3 pt-3">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              className="flex items-center gap-1.5 text-[16px] text-[var(--muted)]"
-              onClick={() => setProjectsOpen((v) => !v)}
-              aria-expanded={projectsOpen}
-            >
-              {t('drawer.projects')}
-              <ChevronDown size={15} style={{ transform: projectsOpen ? undefined : 'rotate(-90deg)', transition: 'transform .18s' }} />
-            </button>
-            <div className="ms-auto flex items-center gap-1">
-              <IBtn label={t('drawer.newProject')} className="w-7 h-7" disabled title={t('drawer.newProjectUnavailable')}>
-                <FolderPlus size={16} />
-              </IBtn>
-            </div>
-          </div>
-          {projectsOpen ? (
-            <div className="mt-1.5">
-              {projects.length ? (
-                projects.map((p) => (
-                  <div key={p} className="group flex items-center gap-2 h-10 px-2 rounded-[9px] hover:bg-[var(--hover)]">
-                    <Folder size={19} className="text-[var(--muted)]" />
-                    <span className="text-[15.5px] flex-1 truncate" dir="auto">{p}</span>
-                  </div>
-                ))
-              ) : (
-                <div className="px-2 py-2 text-[13.5px] text-[var(--muted)]">{t('drawer.noProjects')}</div>
-              )}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-4">
-          <div className="text-[16px] text-[var(--muted)] mb-1.5">{t('drawer.recent')}</div>
-          <div className="text-[11.5px] uppercase tracking-wide text-[var(--faint)] mt-2 mb-1">{t('drawer.today')}</div>
-          <div className="flex flex-col">
-            {shown.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                dir="auto"
-                onClick={() => { setActive(s.id); navigate('/'); }}
-                className="text-start flex items-center gap-2 h-9 px-2 rounded-[9px] text-[14.5px] truncate"
-                style={{ background: s.id === activeId ? 'var(--elevated)' : undefined }}
-              >
-                <span className="w-1.5 h-1.5 rounded-full flex-none" style={{ background: s.status === 'running' ? 'var(--accent)' : 'transparent' }} />
-                <span className="truncate flex-1">{s.title === 'New chat' ? t('tab.newChat') : s.title}</span>
-                <span className="text-[12px] text-[var(--faint)] flex-none">
-                  {new Date(s.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="border-t border-[var(--line)] px-4 py-3 flex flex-col gap-2.5">
-          <button
-            type="button"
-            className="flex items-center gap-2 text-[15px]"
-            onClick={() => navigate('/support')}
-          >
-            <Gift size={18} />
-            <span>{t('drawer.share')}</span>
-          </button>
-          <div className="flex items-center gap-2 text-[15px]">
-            <Flame size={18} style={{ color: 'var(--cmd)' }} />
-            <span>{t('drawer.streak', { n: streak.current })}</span>
-            <span className="ms-auto flex gap-1">
-              {Array.from({ length: 7 }).map((_, i) => (
-                <span
-                  key={i}
-                  className="w-[14px] h-[14px] rounded-[3px]"
-                  style={{ background: i < streak.active ? 'var(--accent)' : 'color-mix(in srgb, var(--elevated) 80%, transparent)' }}
-                />
-              ))}
-            </span>
-          </div>
-        </div>
-      </aside>
-    </div>
-  );
-}
-
-function DrawerRow({ icon, label, trailing, onClick, disabled, reason }: { icon: ReactNode; label: string; trailing?: ReactNode; onClick?: () => void; disabled?: boolean; reason?: string }) {
-  return (
-    <button
-      type="button"
-      onClick={disabled ? undefined : onClick}
-      disabled={disabled}
-      title={disabled ? reason : undefined}
-      className="flex items-center gap-2.5 h-11 px-2 rounded-[10px] text-[16px] text-start hover:bg-[var(--hover)] disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-    >
-      <span className="text-[var(--muted)] flex none">{icon}</span>
-      <span className="flex-1 truncate">{label}</span>
-      {trailing}
-    </button>
-  );
-}
+/* Rail and the in-panel drawer live in Navigation.tsx. */
+export { Rail, Drawer } from './Navigation';
 
 /* ------------------------------- panel toolbar ------------------------------- */
 export function PanelToolbar({ showPublish = true }: { showPublish?: boolean }) {

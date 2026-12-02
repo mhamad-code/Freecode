@@ -87,6 +87,10 @@ export interface Session {
   model: string;
   effort: Effort;
   updatedAt: number;
+  /** Shown first in the drawer and the Chats page. */
+  pinned?: boolean;
+  /** Hidden from the drawer; still listed under the Archived filter. */
+  archived?: boolean;
   /**
    * A local summary used only for the model's context. UI messages are never
    * deleted, and the summary is ignored as soon as the conversation changes.

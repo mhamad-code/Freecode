@@ -6,6 +6,7 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -88,6 +89,7 @@ export function Input({
   onValueChange?: (v: string) => void;
   clearable?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div className={clsx('input', className)}>
       {icon ? <span className="text-[var(--faint)] flex none">{icon}</span> : null}
@@ -95,7 +97,7 @@ export function Input({
       {clearable && value ? (
         <button
           type="button"
-          aria-label="Clear"
+          aria-label={t('common.clear')}
           onClick={() => onValueChange?.('')}
           className="text-[var(--faint)] hover:text-[var(--text)] grid place-items-center"
         >
@@ -229,6 +231,7 @@ export function Dialog({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+  const { t } = useI18n();
   if (!open) return null;
   return createPortal(
     <div
@@ -256,7 +259,7 @@ export function Dialog({
         {title ? (
           <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
             <h2 className="text-[18px] font-semibold">{title}</h2>
-            <IBtn label="Close" onClick={onClose} className="w-8 h-8">
+            <IBtn label={t('ui.close')} onClick={onClose} className="w-8 h-8">
               <X size={18} />
             </IBtn>
           </div>
@@ -348,22 +351,130 @@ export function Kbd({ children }: { children: ReactNode }) {
   return <span className="kbd">{children}</span>;
 }
 
+/**
+ * One shared tooltip: opens on hover with a fine pointer (400 ms) or on a
+ * 500 ms long-press on touch, never on a plain tap, and never stays behind.
+ * It is positioned in a portal so it cannot cover the control that opened it,
+ * and it closes on scroll, blur, Escape, route change or any outside tap.
+ */
 export function Tip({ label, children, side = 'right' }: { label: string; children: ReactNode; side?: 'right' | 'top' | 'bottom' }) {
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const hoverTimer = useRef<number | null>(null);
+  const pressTimer = useRef<number | null>(null);
+  const hideTimer = useRef<number | null>(null);
+  const pressedAt = useRef(0);
+
+  const clear = (ref: { current: number | null }) => {
+    if (ref.current !== null) {
+      window.clearTimeout(ref.current);
+      ref.current = null;
+    }
+  };
+  const hide = () => {
+    clear(hoverTimer);
+    clear(pressTimer);
+    clear(hideTimer);
+    setOpen(false);
+  };
+
+  const place = () => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const gap = 8;
+    let top = r.top + r.height / 2;
+    let left = r.right + gap;
+    if (side === 'top') {
+      top = r.top - gap;
+      left = r.left + r.width / 2;
+    } else if (side === 'bottom') {
+      top = r.bottom + gap;
+      left = r.left + r.width / 2;
+    }
+    // Collision handling: flip and clamp inside the viewport.
+    if (side === 'right' && left + 240 > window.innerWidth) left = r.left - 240 - gap;
+    if (side === 'top' && top < 60) top = r.bottom + gap;
+    if (side === 'right') {
+      left = Math.max(8, Math.min(left, window.innerWidth - 248));
+    } else {
+      left = Math.max(130, Math.min(left, window.innerWidth - 130));
+    }
+    setPos({ top: Math.max(56, Math.min(top, window.innerHeight - 16)), left });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    place();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && hide();
+    const onAnyDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) hide();
+    };
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    window.addEventListener('blur', hide);
+    window.addEventListener('popstate', hide);
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onAnyDown, true);
+    return () => {
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+      window.removeEventListener('blur', hide);
+      window.removeEventListener('popstate', hide);
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onAnyDown, true);
+    };
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const finePointer = () =>
+    typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+
   return (
-    <span className="relative inline-flex group/tip">
+    <span
+      ref={wrapRef}
+      className="relative inline-flex"
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'touch' || !finePointer()) return;
+        clear(pressTimer);
+        hoverTimer.current = window.setTimeout(() => setOpen(true), 400);
+      }}
+      onPointerLeave={() => hide()}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'touch') return;
+        pressedAt.current = Date.now();
+        clear(pressTimer);
+        pressTimer.current = window.setTimeout(() => {
+          setOpen(true);
+          hideTimer.current = window.setTimeout(() => setOpen(false), 1500);
+        }, 500);
+      }}
+      onPointerUp={() => {
+        clear(pressTimer);
+        // A plain tap never opens or keeps a tooltip open.
+        if (Date.now() - pressedAt.current < 500) hide();
+      }}
+      onPointerCancel={() => { clear(pressTimer); hide(); }}
+      onFocus={() => { if (finePointer()) setOpen(true); }}
+      onBlur={() => hide()}
+    >
       {children}
-      <span
-        role="tooltip"
-        className={clsx(
-          'popover-surface z-popover pointer-events-none absolute hidden whitespace-nowrap rounded-lg px-2 py-1 text-[12.5px] group-hover/tip:block group-focus-within/tip:block',
-          side === 'right' && 'left-full top-1/2 -translate-y-1/2 ms-2',
-          side === 'top' && 'bottom-full left-1/2 -translate-x-1/2 mb-2',
-          side === 'bottom' && 'top-full left-1/2 -translate-x-1/2 mt-2',
-        )}
-        style={{ transitionDelay: '400ms' }}
-      >
-        {label}
-      </span>
+      {open
+        ? createPortal(
+            <span
+              role="tooltip"
+              className="tip-surface"
+              style={{
+                top: pos?.top ?? -9999,
+                left: pos?.left ?? -9999,
+                transform: side === 'right' ? undefined : 'translate(-50%, -50%)',
+              }}
+            >
+              {label}
+            </span>,
+            document.body,
+          )
+        : null}
     </span>
   );
 }
@@ -396,14 +507,14 @@ export function SectionTitle({
   className?: string;
 }) {
   return (
-    <div className={clsx('flex items-center gap-2', className)}>
+    <div className={clsx('section-head flex items-center gap-2', className)}>
       {icon ? <span className="text-[var(--muted)] grid place-items-center">{icon}</span> : null}
-      <h3 className="text-[17px] font-semibold leading-tight whitespace-nowrap">{title}</h3>
+      <h3 className="font-semibold leading-tight">{title}</h3>
       {help ? (
         <Tip label={help} side="top">
-          <button type="button" aria-label={help} className="text-[var(--faint)] hover:text-[var(--muted)]">
+          <span className="text-[var(--faint)] grid place-items-center" role="img" aria-label={help}>
             <CircleHelp size={16} />
-          </button>
+          </span>
         </Tip>
       ) : null}
     </div>
@@ -518,30 +629,69 @@ export function CheckMark({ checked }: { checked?: boolean }) {
   return checked ? <Check size={16} className="text-[var(--accent)]" /> : null;
 }
 
-export function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Row({ label, hint, children }: { label: ReactNode; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-4 py-3.5">
-      <div className="flex-1 min-w-0">
-        <div className="text-[16px]">{label}</div>
-        {hint ? <p className="text-[13.5px] text-[var(--muted)] mt-0.5 leading-snug">{hint}</p> : null}
+    <div className="settings-row">
+      <div className="settings-row__text">
+        <div className="label">{label}</div>
+        {hint ? <p className="hint">{hint}</p> : null}
       </div>
-      <div className="flex-none flex items-center gap-2">{children}</div>
+      <div className="settings-row__control">{children}</div>
     </div>
   );
 }
 
 export function SettingCard({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={clsx('settings-card', className)}>{children}</div>;
+}
+
+/** One settings page: the shared title spacing and max width live here. */
+export function SettingsPage({ children, title, actions }: { children: ReactNode; title?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className={clsx('card px-4', className)}>
-      <div className="divide-y divide-[var(--line)]">{children}</div>
+    <div className="settings-page">
+      {title ? <PageTitle actions={actions}>{title}</PageTitle> : null}
+      {children}
     </div>
+  );
+}
+
+/** A titled group: 18 px above it, 8 px to its card, never glued. */
+export function SettingsSection({
+  icon,
+  title,
+  help,
+  actions,
+  children,
+}: {
+  icon?: ReactNode;
+  title: ReactNode;
+  help?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="settings-section">
+      <div className="section-head">
+        {icon ? <span className="text-[var(--muted)] grid place-items-center">{icon}</span> : null}
+        <h3>{title}</h3>
+        {help ? (
+          <Tip label={help} side="top">
+            <span className="text-[var(--faint)] grid place-items-center" role="img" aria-label={help}>
+              <CircleHelp size={16} />
+            </span>
+          </Tip>
+        ) : null}
+        {actions ? <div className="ms-auto flex items-center gap-2">{actions}</div> : null}
+      </div>
+      {children}
+    </section>
   );
 }
 
 export function PageTitle({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 mb-4">
-      <h1 className="text-[28px] font-bold leading-tight tracking-[-.01em]">{children}</h1>
+    <div className="flex items-center justify-between gap-3 page-title">
+      <h1>{children}</h1>
       {actions}
     </div>
   );
@@ -593,6 +743,28 @@ export function useAutoScroll<T extends HTMLElement>(deps: unknown[]) {
     if (el && near.current) el.scrollTop = el.scrollHeight;
   }, deps); // eslint-disable-line react-hooks/exhaustive-deps
   return ref;
+}
+
+/**
+ * A 3° pointer tilt for cards (fine pointers only, off under reduced motion).
+ * Returns handlers, so the card keeps its own layout and hover styles.
+ */
+export function useTilt(max = 3) {
+  const reduce = useStore((s) => s.settings.reduceMotion);
+  return {
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      if (reduce || e.pointerType !== 'mouse') return;
+      if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+      const el = e.currentTarget;
+      const rect = el.getBoundingClientRect();
+      const dx = (e.clientX - rect.left) / rect.width - 0.5;
+      const dy = (e.clientY - rect.top) / rect.height - 0.5;
+      el.style.transform = `perspective(700px) rotateX(${(-dy * max).toFixed(2)}deg) rotateY(${(dx * max).toFixed(2)}deg) translateY(-1px)`;
+    },
+    onPointerLeave: (e: ReactPointerEvent<HTMLElement>) => {
+      e.currentTarget.style.transform = '';
+    },
+  };
 }
 
 export function useMounted() {

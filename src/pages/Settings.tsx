@@ -3,11 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  MoreHorizontal,
   Check,
   ChevronDown,
   Clock,
   Code2,
-  ExternalLink,
   Eye,
   EyeOff,
   FilePen,
@@ -50,6 +50,7 @@ import {
   Switch,
   Tip,
   useCountUp,
+  useTilt,
 } from '../components/ui';
 import { RuntimeStatus } from '../components/RuntimeBanner';
 import ProvidersTab from './ProvidersTab';
@@ -89,20 +90,28 @@ const TABS = [
   { id: 'keyboard', icon: Keyboard },
 ];
 
-function Select({ value, options, onChange }: { value: string; options: string[]; onChange: (v: string) => void }) {
+function Select({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (v: string) => void;
+}) {
   return (
     <Menu
       width={210}
       trigger={
         <button type="button" className="chip h-8 gap-1.5 text-[13.5px]">
-          {value}
+          {options.find((o) => o.value === value)?.label ?? value}
           <ChevronDown size={13} />
         </button>
       }
     >
       {options.map((o) => (
-        <MenuItem key={o} icon={o === value ? <Check size={14} /> : undefined} onClick={() => onChange(o)}>
-          {o}
+        <MenuItem key={o.value} icon={o.value === value ? <Check size={14} /> : undefined} onClick={() => onChange(o.value)}>
+          {o.label}
         </MenuItem>
       ))}
     </Menu>
@@ -171,14 +180,14 @@ function GeneralTab() {
   };
 
   return (
-    <div className="max-w-[720px]">
+    <div className="settings-page">
       <div className="mb-4">
         <SectionTitle icon={<SlidersHorizontal size={18} />} title={t('settings.composer')} />
         <SettingCard>
-          <Row label={t('settings.advancedMode')} hint="Show the model picker, reasoning effort and the branch chip.">
+          <Row label={t('settings.advancedMode')} hint={t('settings.advancedHint')}>
             <Switch checked={settings.advancedMode} onChange={(v) => set('advancedMode', v)} label={t('settings.advancedMode')} />
           </Row>
-          <Row label={t('settings.sendEnter')} hint="Shift+Enter inserts a newline.">
+          <Row label={t('settings.sendEnter')} hint={t('settings.sendEnterHint')}>
             <Switch checked={settings.sendEnter} onChange={(v) => set('sendEnter', v)} label={t('settings.sendEnter')} />
           </Row>
           <Row label={t('settings.showSuggestions')}>
@@ -194,12 +203,20 @@ function GeneralTab() {
             <Switch checked={settings.sounds} onChange={(v) => set('sounds', v)} label={t('settings.notificationSounds')} />
           </Row>
           {settings.sounds ? (
-            <Row label="Volume">
-              <input type="range" min={0} max={100} defaultValue={60} className="w-32 accent-[var(--accent)]" aria-label="Volume" />
+            <Row label={t('settings.volume')}>
+              <input type="range" min={0} max={100} defaultValue={60} className="w-32 accent-[var(--accent)]" aria-label={t('settings.volume')} />
             </Row>
           ) : null}
-          <Row label={t('settings.desktopNotifications')}>
-            <Switch checked={settings.desktopNotifications} onChange={(v) => set('desktopNotifications', v)} label={t('settings.desktopNotifications')} />
+          <Row label={t('settings.desktopNotifications')} hint={t('settings.desktopNotificationsHint')}>
+            <Switch
+              checked={settings.desktopNotifications}
+              onChange={(v) => {
+                // The browser permission is asked only when the user opts in.
+                if (v && typeof Notification !== 'undefined') void Notification.requestPermission();
+                set('desktopNotifications', v);
+              }}
+              label={t('settings.desktopNotifications')}
+            />
           </Row>
         </SettingCard>
       </div>
@@ -213,39 +230,53 @@ function GeneralTab() {
           <Row label={t('settings.keepAlive')}>
             <Switch checked={settings.keepAlive} onChange={(v) => set('keepAlive', v)} label={t('settings.keepAlive')} />
           </Row>
-          <Row label={t('settings.autoArchive')} hint="Archive chats that have been idle.">
-            <Select value={settings.autoArchive === 'never' ? 'Never' : settings.autoArchive} options={['Never', 'After 1 day', 'After 7 days', 'After 30 days']} onChange={(v) => set('autoArchive', v)} />
+          <Row label={t('settings.autoArchive')} hint={t('settings.autoArchiveHint')}>
+            <Select
+              value={settings.autoArchive}
+              options={[
+                { value: 'never', label: t('settings.autoArchiveNever') },
+                { value: '1d', label: t('settings.autoArchive1') },
+                { value: '7d', label: t('settings.autoArchive7') },
+                { value: '30d', label: t('settings.autoArchive30') },
+              ]}
+              onChange={(v) => set('autoArchive', v)}
+            />
           </Row>
         </SettingCard>
       </div>
 
       <div className="mb-4">
         <SectionTitle icon={<Sparkles size={18} />} title={t('settings.feedback')} />
-        <div className="card p-3 flex flex-wrap items-center gap-2">
-          <Btn variant="inverse" className="flex-1" onClick={() => navigate('/support')}>{t('support.title')}</Btn>
+        <div className="card p-3 btn-grid">
+          <Btn variant="inverse" onClick={() => navigate('/support')}>{t('support.title')}</Btn>
           <Btn variant="inverse" onClick={() => navigate('/privacy')}>{t('privacy.title')}</Btn>
           <Btn variant="inverse" onClick={() => navigate('/about')}>{t('about.title')}</Btn>
-          <ExternalLink size={17} className="text-[var(--faint)]" />
         </div>
       </div>
 
       <div className="mb-4">
         <SectionTitle icon={<Shield size={18} />} title={t('settings.agentPermissions')} />
         <SettingCard>
-          <Row label={t('composer.permissionAsk')} hint="How the agent asks before running risky actions.">
+          <Row label={t('composer.permissionAsk')} hint={t('settings.permissionHint')}>
             <Select
-              value={settings.permissionMode === 'ask' ? 'Ask every time' : settings.permissionMode}
-              options={['Ask every time', 'Ask for risky actions only', 'Allow all in this project', 'Read-only']}
+              value={settings.permissionMode}
+              options={[
+                { value: 'ask', label: t('settings.permissionAskEvery') },
+                { value: 'risky', label: t('settings.permissionRisky') },
+                { value: 'allow-all', label: t('settings.permissionAll') },
+                { value: 'read-only', label: t('settings.permissionReadOnly') },
+              ]}
               onChange={(v) => set('permissionMode', v)}
             />
           </Row>
           <div className="py-3.5">
-            <div className="text-[16px]">{t('settings.alwaysAllowed')}</div>
+            <div className="text-[var(--fs-body)]">{t('settings.alwaysAllowed')}</div>
+            <p className="hint">{t('settings.alwaysAllowedHint')}</p>
             <div className="flex flex-wrap gap-1.5 mt-2">
               {['npm run build', 'git status', 'ls'].map((c) => (
                 <span key={c} className="badge font-mono gap-1" dir="ltr">
                   {c}
-                  <button type="button" aria-label={`Remove ${c}`} onClick={() => toast(`Removed ${c}`)}><X size={11} /></button>
+                  <button type="button" aria-label={t('settings.removeCommand', { name: c })} onClick={() => toast(t('settings.removeCommand', { name: c }))}><X size={11} /></button>
                 </span>
               ))}
             </div>
@@ -256,13 +287,13 @@ function GeneralTab() {
       <div className="mb-4">
         <SectionTitle icon={<Palette size={18} />} title={t('settings.language')} />
         <SettingCard>
-          <Row label={t('settings.language')} hint="Text blocks follow the language; the app chrome stays anchored to the left.">
+          <Row label={t('settings.language')} hint={t('settings.languageHint')}>
             <Segmented
               value={lang}
               onChange={(v) => setLang(v)}
               options={[
-                { value: 'en', label: 'English' },
-                { value: 'ar', label: 'العربية' },
+                { value: 'en', label: t('settings.langEnglish') },
+                { value: 'ar', label: t('settings.langArabic') },
               ]}
             />
           </Row>
@@ -291,7 +322,7 @@ function GeneralTab() {
             <Btn size="sm" variant="outline" onClick={() => fileRef.current?.click()}>{t('settings.import')}</Btn>
           </Row>
           <Row label={t('settings.resetDemo')} hint={t('settings.resetHint')}>
-            <Btn size="sm" variant="outline" onClick={() => { useStore.getState().resetSettings(); toast(t('settings.resetDone')); }}>Reset</Btn>
+            <Btn size="sm" variant="outline" onClick={() => { useStore.getState().resetSettings(); toast(t('settings.resetDone')); }}>{t('settings.reset')}</Btn>
           </Row>
           <Row label={t('settings.deleteChats')}>
             <Btn size="sm" variant="danger" onClick={() => setDeleteOpen(true)}>{t('common.delete')}</Btn>
@@ -312,7 +343,7 @@ function GeneralTab() {
           </>
         }
       >
-        <p className="text-[14.5px] text-[var(--muted)]">This cannot be undone. Type DELETE to confirm.</p>
+        <p className="text-[14.5px] text-[var(--muted)]">{t('settings.deleteConfirm')}</p>
         <Input value={confirm} onValueChange={setConfirm} placeholder="DELETE" className="mt-3" />
       </Dialog>
     </div>
@@ -376,19 +407,20 @@ function AppearanceTab() {
   const settings = useStore((s) => s.settings);
   const set = useStore((s) => s.setSetting);
   const [filter, setFilter] = useState<'all' | 'dark' | 'light'>('all');
+  const tilt = useTilt();
   const list = THEMES.filter((th) => (filter === 'all' ? true : th.mode === filter));
 
   return (
-    <div className="max-w-[720px]">
+    <div className="settings-page">
       <div className="flex items-center gap-3">
         <SectionTitle icon={<Palette size={18} />} title={t('settings.selectPreset')} className="flex-1" />
         <Segmented
           value={filter}
           onChange={setFilter}
           options={[
-            { value: 'all', label: 'All' },
-            { value: 'dark', label: 'Dark' },
-            { value: 'light', label: 'Light' },
+            { value: 'all', label: t('settings.allThemes') },
+            { value: 'dark', label: t('settings.darkThemes') },
+            { value: 'light', label: t('settings.lightThemes') },
           ]}
         />
       </div>
@@ -396,7 +428,8 @@ function AppearanceTab() {
       <div className="grid grid-cols-2 gap-4 mt-4">
         <button
           type="button"
-          onClick={() => { setTheme('auto'); toast(t('settings.themeSet', { name: 'Auto' })); }}
+          {...tilt}
+          onClick={() => { setTheme('auto'); toast(t('settings.themeSet', { name: t('settings.themeAuto') })); }}
           className="text-start relative rounded-[14px] p-1.5 transition-transform hover:-translate-y-0.5"
           style={{
             border: themeId === 'auto' ? '2px solid var(--accent)' : '2px solid transparent',
@@ -406,7 +439,7 @@ function AppearanceTab() {
         >
           <AutoPreview />
           <div className="flex items-center gap-2 px-1 pt-2">
-            <span className="text-[16px] flex-1">Auto</span>
+            <span className="text-[16px] flex-1">{t('settings.themeAuto')}</span>
             {themeId === 'auto' ? <Check size={17} className="text-[var(--accent)]" /> : null}
           </div>
         </button>
@@ -417,6 +450,7 @@ function AppearanceTab() {
             <button
               key={theme.id}
               type="button"
+              {...tilt}
               onClick={() => { setTheme(theme.id); toast(t('settings.themeSet', { name: theme.label })); }}
               className="text-start relative rounded-[14px] p-1.5 transition-transform hover:-translate-y-0.5 active:scale-[.98]"
               style={{
@@ -438,10 +472,20 @@ function AppearanceTab() {
 
       <div className="mt-6">
         <SettingCard>
-          <Row label={t('settings.reduceMotion')} hint="Overrides your system preference.">
+          <Row label={t('settings.interfaceSize')} hint={t('settings.interfaceHint')}>
+            <Segmented
+              value={settings.interfaceSize}
+              onChange={(v) => set('interfaceSize', v)}
+              options={[
+                { value: 'compact', label: t('settings.compact') },
+                { value: 'comfortable', label: t('settings.comfortable') },
+              ]}
+            />
+          </Row>
+          <Row label={t('settings.reduceMotion')} hint={t('settings.reduceMotionHint')}>
             <Switch checked={settings.reduceMotion} onChange={(v) => set('reduceMotion', v)} label={t('settings.reduceMotion')} />
           </Row>
-          <Row label={t('settings.transparency')} hint="Applies to glass themes only.">
+          <Row label={t('settings.transparency')} hint={t('settings.transparencyHint')}>
             <input
               type="range"
               min={40}
@@ -459,7 +503,7 @@ function AppearanceTab() {
                 <button
                   key={c || 'default'}
                   type="button"
-                  aria-label={c || 'Default accent'}
+                  aria-label={c || t('settings.defaultAccent')}
                   onClick={() => set('accent', c)}
                   className="w-6 h-6 rounded-md"
                   style={{
@@ -509,7 +553,7 @@ function UsageTab() {
   const streak = useCountUp(usage.streak.current);
 
   return (
-    <div className="max-w-[720px]">
+    <div className="settings-page">
       <PageTitle>{t('settings.usage')}</PageTitle>
       <p className="text-[13px] text-[var(--muted)] -mt-2 mb-4" role="note">
         {t('settings.usageFromLog', { count: usage.messages })} · {t('settings.estimatedCost', { cost: cost.toFixed(4) })}
@@ -517,7 +561,7 @@ function UsageTab() {
 
       <div>
 
-        <SectionTitle icon={<Activity size={18} />} title={t('settings.activity')} help="Your daily coding activity." />
+        <SectionTitle icon={<Activity size={18} />} title={t('settings.activity')} help={t('settings.activityHelp')} />
         <div className="card p-4 mt-2">
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -581,7 +625,11 @@ function UsageTab() {
                   style={{ height: `${b * 4}px`, background: i === 3 ? 'var(--accent)' : 'color-mix(in srgb, var(--accent) 45%, transparent)' }}
                   title={`${b} messages`}
                 />
-                <span className="text-[10.5px] text-[var(--faint)]">{['M', 'T', 'W', 'T', 'F', 'S', 'S'][i]}</span>
+                <span className="text-[10.5px] text-[var(--faint)]">
+                  {new Intl.DateTimeFormat(useStore.getState().lang === 'ar' ? 'ar' : 'en', { weekday: 'narrow' }).format(
+                    new Date(Date.now() - (6 - i) * 86_400_000),
+                  )}
+                </span>
               </div>
             ))}
           </div>
@@ -683,7 +731,7 @@ function SkillsTab() {
   };
 
   return (
-    <div className="max-w-[720px]">
+    <div className="settings-page">
       <div className="flex items-center gap-2">
         <PageTitle>{t('settings.skills')}</PageTitle>
         <Tip label={t('settings.skillsHint')} side="top">
@@ -692,7 +740,7 @@ function SkillsTab() {
       </div>
       <div className="card p-4">
         <SearchInput value={query} onValueChange={setQuery} placeholder={t('settings.searchSkills')} />
-        <div className="flex flex-wrap gap-2 mt-3">
+        <div className="btn-grid mt-3">
           <Btn variant="inverse" onClick={() => setDialog('discover')}>{t('settings.discover')}</Btn>
           <Btn variant="inverse" onClick={() => setDialog('create')}>{t('settings.create')}</Btn>
           <Btn variant="inverse" onClick={() => file.current?.click()}>{t('settings.upload')}</Btn>
@@ -708,34 +756,52 @@ function SkillsTab() {
         {error && !dialog ? <div className="text-[13px] mt-2" style={{ color: 'var(--danger)' }} role="alert">{error}</div> : null}
         <div className="mt-3 divide-y divide-[var(--line)]">
           {shown.map((s) => (
-            <div key={s.id} className="py-3 flex items-start gap-3" style={{ opacity: s.enabled ? 1 : 0.6 }}>
-              <div className="w-10 h-10 rounded-[10px] grid place-items-center flex-none" style={{ background: 'var(--elevated)', border: '1px solid var(--line)' }}>
-                <Sparkles size={18} className="text-[var(--muted)]" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[16.5px] font-semibold font-mono truncate" dir="ltr">{s.name}</span>
-                  <Badge tone={s.scope === 'project' ? 'info' : 'neutral'}>{s.scope}</Badge>
-                  {s.source === 'github' ? <Badge tone="neutral">{t('settings.skillFromGithub')}</Badge> : null}
+            <div key={s.id} className="py-3" style={{ opacity: s.enabled ? 1 : 0.6 }}>
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-[10px] grid place-items-center flex-none" style={{ background: 'var(--elevated)', border: '1px solid var(--line)' }}>
+                  <Sparkles size={17} className="text-[var(--muted)]" />
                 </div>
-                <p className="text-[14px] text-[var(--muted)] mt-0.5 leading-snug" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                  {s.description}
-                </p>
-                <div className="text-[12px] text-[var(--faint)] mt-1">{t('settings.skillUsed', { count: s.used })}</div>
-              </div>
-              <div className="flex items-center gap-2 flex-none">
-                <button
-                  type="button"
-                  className="text-[12.5px] text-[var(--muted)] hover:text-[var(--text)]"
-                  onClick={() => update(s.id, { scope: s.scope === 'project' ? 'global' : 'project' })}
-                >
-                  {s.scope === 'project' ? t('settings.makeGlobal') : t('settings.makeProject')}
-                </button>
-                <Btn size="sm" variant="outline" onClick={() => openEdit(s)}>{t('common.edit')}</Btn>
-                {s.source !== 'builtin' ? (
-                  <Btn size="sm" variant="ghost" onClick={() => remove(s.id)}>{t('common.delete')}</Btn>
-                ) : null}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[var(--fs-body)] font-semibold font-mono break-words" dir="ltr">{s.name}</span>
+                    <Badge tone={s.scope === 'project' ? 'info' : 'neutral'}>
+                      {s.source === 'builtin'
+                        ? t('settings.badgeBuiltin')
+                        : s.scope === 'project'
+                          ? t('settings.badgeProject')
+                          : t('settings.badgeGlobal')}
+                    </Badge>
+                    {s.source === 'github' ? <Badge tone="neutral">{t('settings.skillFromGithub')}</Badge> : null}
+                  </div>
+                  <p className="text-[var(--fs-small)] text-[var(--muted)] mt-0.5 leading-snug" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                    {s.description}
+                  </p>
+                </div>
                 <Switch checked={s.enabled} onChange={() => toggle(s.id)} label={s.name} />
+              </div>
+              <div className="flex items-center gap-2 mt-2 flex-wrap" style={{ paddingInlineStart: 46 }}>
+                <Btn size="sm" variant="outline" onClick={() => openEdit(s)}>{t('common.edit')}</Btn>
+                <Menu
+                  width={200}
+                  trigger={
+                    <IBtn label={t('ui.more')} style={{ width: 28, height: 28 }}>
+                      <MoreHorizontal size={15} />
+                    </IBtn>
+                  }
+                >
+                  <MenuItem
+                    icon={<Sparkles size={15} />}
+                    onClick={() => update(s.id, { scope: s.scope === 'project' ? 'global' : 'project' })}
+                  >
+                    {s.scope === 'project' ? t('settings.makeGlobal') : t('settings.makeProject')}
+                  </MenuItem>
+                  {s.source !== 'builtin' ? (
+                    <MenuItem icon={<X size={15} />} danger onClick={() => remove(s.id)}>
+                      {t('common.delete')}
+                    </MenuItem>
+                  ) : null}
+                </Menu>
+                <span className="text-[11.5px] text-[var(--faint)]">{t('settings.skillUsed', { count: s.used })}</span>
               </div>
             </div>
           ))}
@@ -864,8 +930,26 @@ function ProjectTab() {
   const [error, setError] = useState('');
 
   return (
-    <div className="max-w-[720px]">
+    <div className="settings-page">
       <PageTitle>{t('settings.project')}</PageTitle>
+      <Menu
+        width={260}
+        trigger={
+          <button type="button" className="chip h-8 gap-2 mb-4">
+            <FolderCog size={16} />
+            {projects[0] ?? t('drawer.noProject')}
+            <ChevronDown size={13} />
+          </button>
+        }
+      >
+        {projects.length ? (
+          projects.map((p) => <MenuItem key={p}>{p}</MenuItem>)
+        ) : (
+          <MenuItem>{t('drawer.noProjects')}</MenuItem>
+        )}
+        <MenuItem icon={<Plus size={14} />} disabled reason={t('drawer.newProjectUnavailable')}>{t('drawer.newProject')}</MenuItem>
+      </Menu>
+
 
       <SectionTitle
         icon={<FilePen size={18} />}
@@ -933,23 +1017,6 @@ function ProjectTab() {
         ) : null}
       </div>
 
-      <Menu
-        width={260}
-        trigger={
-          <button type="button" className="chip h-9 gap-2 mb-4">
-            <FolderCog size={16} />
-            {projects[0] ?? t('drawer.noProject')}
-            <ChevronDown size={13} />
-          </button>
-        }
-      >
-        {projects.length ? (
-          projects.map((p) => <MenuItem key={p}>{p}</MenuItem>)
-        ) : (
-          <MenuItem>{t('drawer.noProjects')}</MenuItem>
-        )}
-        <MenuItem icon={<Plus size={14} />} disabled reason={t('drawer.newProjectUnavailable')}>{t('drawer.newProject')}</MenuItem>
-      </Menu>
 
       <SectionTitle icon={<TerminalSquare size={18} />} title={t('settings.startupScript')} help={t('settings.startupHint')} />
       <div className="card p-4 mt-2">
@@ -962,7 +1029,7 @@ function ProjectTab() {
           aria-label={t('settings.startupScript')}
         />
         <p className="text-[13px] text-[var(--muted)] mt-2">{t('settings.startupHint')}</p>
-        <button type="button" disabled title={t('settings.startupUnavailable')} className="text-[13.5px] text-[var(--faint)] mt-1 disabled:opacity-50 disabled:cursor-not-allowed">
+        <button type="button" disabled title={t('settings.runFromTerminal')} className="text-[13.5px] text-[var(--faint)] mt-1 disabled:opacity-50 disabled:cursor-not-allowed">
           {t('settings.runNow')}
         </button>
       </div>
@@ -990,21 +1057,22 @@ function ProjectTab() {
           </div>
           <div className="divider my-3" />
           <div className="flex flex-col gap-2">
-            <div className="flex gap-2">
+            {secrets.length === 0 ? <p className="text-[var(--fs-small)] text-[var(--muted)] pt-1">{t('settings.noSecrets')}</p> : null}
+            <div className="flex flex-wrap gap-2">
               <Input
                 value={name}
                 onValueChange={(v) => { setName(v.toUpperCase().replace(/[^A-Z0-9_]/g, '')); setError(''); }}
                 placeholder={t('settings.secretName')}
                 aria-label={t('settings.secretName')}
-                className="font-mono"
+                className="font-mono min-w-[120px] w-[160px] flex-none"
               />
-              <div className="flex-1 flex gap-2">
+              <div className="flex-1 min-w-[140px] flex gap-2">
                 <Input value={value} onValueChange={setValue} placeholder={t('settings.secretValue')} type="password" aria-label={t('settings.secretValue')} />
                 <Btn
                   variant="inverse"
                   onClick={() => {
                     if (!name || !value) return;
-                    if (secrets.some((s) => s.name === name)) { setError('Name already exists.'); return; }
+                    if (secrets.some((s) => s.name === name)) { setError(t('settings.secretExists')); return; }
                     setSecrets([...secrets, { name, value, shown: false }]);
                     setName(''); setValue(''); toast(t('settings.secretAdded'));
                   }}
@@ -1039,8 +1107,8 @@ function ProjectTab() {
       <div className="mt-6 mb-8">
         <SectionTitle icon={<Trash2 size={18} />} title={t('settings.dangerZone')} />
         <div className="card p-4 mt-2 flex items-center justify-between gap-3" style={{ borderColor: 'color-mix(in srgb, var(--danger) 30%, var(--line))' }}>
-          <p className="text-[13.5px] text-[var(--muted)]">Deleting a project removes its files, secrets and sessions.</p>
-          <Btn variant="danger" disabled title={t('settings.projectDeleteUnavailable')}>{t('settings.deleteProject')}</Btn>
+          <p className="text-[13.5px] text-[var(--muted)]">{t('settings.projectDeleteBody')}</p>
+          <Btn variant="danger" disabled title={t('settings.deleteProjectTooltip')}>{t('settings.deleteProject')}</Btn>
         </div>
       </div>
     </div>
@@ -1048,30 +1116,53 @@ function ProjectTab() {
 }
 
 /* ------------------------------- keyboard ------------------------------- */
-const SHORTCUTS = [
-  ['General', [['Command palette', '⌘ K'], ['New chat', '⌘ ⇧ O'], ['Toggle drawer', '⌘ B'], ['Open settings', '⌘ ,']]],
-  ['Chat', [['Focus composer', '⌘ L'], ['Send', 'Enter'], ['Stop agent', 'Esc'], ['Switch mode', 'Alt 1–4']]],
-  ['Panels', [['Toggle terminal', '⌃ `'], ['Toggle files', '⌘ ⇧ E'], ['Close tab', '⌘ W']]],
+const SHORTCUTS: { group: string; rows: [string, string][] }[] = [
+  {
+    group: 'settings.shortcutGeneral',
+    rows: [
+      ['settings.shortcutPalette', '⌘ K'],
+      ['settings.shortcutNewChat', '⌘ ⇧ O'],
+      ['settings.shortcutDrawer', '⌘ B'],
+      ['settings.shortcutSettings', '⌘ ,'],
+    ],
+  },
+  {
+    group: 'settings.shortcutChat',
+    rows: [
+      ['settings.shortcutFocus', '⌘ L'],
+      ['settings.shortcutSend', 'Enter'],
+      ['settings.shortcutStop', 'Esc'],
+      ['settings.shortcutMode', 'Alt 1–4'],
+    ],
+  },
+  {
+    group: 'settings.shortcutPanels',
+    rows: [
+      ['settings.shortcutTerminal', '⌃ `'],
+      ['settings.shortcutFiles', '⌘ ⇧ E'],
+      ['settings.shortcutClose', '⌘ W'],
+    ],
+  },
 ];
 
 function KeyboardTab() {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   return (
-    <div className="max-w-[720px]">
+    <div className="settings-page">
       <PageTitle>{t('settings.keyboard')}</PageTitle>
       <SearchInput value={query} onValueChange={setQuery} placeholder={t('settings.searchShortcuts')} />
       <div className="mt-4 flex flex-col gap-5">
-        {SHORTCUTS.map(([group, rows]) => {
-          const list = (rows as string[][]).filter((r) => r[0].toLowerCase().includes(query.toLowerCase()));
+        {SHORTCUTS.map(({ group, rows }) => {
+          const list = rows.filter(([key]) => t(key).toLowerCase().includes(query.toLowerCase()));
           if (!list.length) return null;
           return (
-            <div key={group as string}>
-              <div className="text-[13px] uppercase tracking-wide text-[var(--faint)] mb-2">{group as string}</div>
+            <div key={group}>
+              <div className="text-[12px] uppercase tracking-wide text-[var(--faint)] mb-2">{t(group)}</div>
               <SettingCard>
-                {list.map(([label, keys]) => (
-                  <div key={label} className="flex items-center gap-2 py-2.5">
-                    <span className="text-[15px] flex-1">{label}</span>
+                {list.map(([key, keys]) => (
+                  <div key={key} className="settings-row">
+                    <span className="settings-row__text label">{t(key)}</span>
                     <Kbd>{keys}</Kbd>
                   </div>
                 ))}
@@ -1088,61 +1179,72 @@ function KeyboardTab() {
 /* ------------------------------- account ------------------------------- */
 function AccountTab() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const toast = useStore((s) => s.toast);
   const [name, setName] = useState(() => localStorage.getItem('fc.name') ?? '');
+  const save = () => {
+    localStorage.setItem('fc.name', name.trim());
+    toast(t('account.savedLocally'));
+  };
   return (
-    <div className="max-w-[720px]">
+    <div className="settings-page">
       <PageTitle>{t('settings.account')}</PageTitle>
-      <div className="card p-4 flex items-center gap-3">
-        <div className="w-12 h-12 rounded-xl grid place-items-center text-[20px] font-bold" style={{ background: 'var(--elevated)', color: 'var(--muted)' }}>
+      <div className="card p-3.5 flex items-center gap-3 flex-wrap">
+        <div className="w-11 h-11 rounded-xl grid place-items-center text-[18px] font-bold flex-none" style={{ background: 'var(--elevated)', color: 'var(--muted)' }}>
           {name.trim() ? name.trim().slice(0, 1).toUpperCase() : '?'}
         </div>
-        <div className="flex-1">
-          <div className="flex items-center gap-2">
-            <span className="text-[17px] font-semibold">{name.trim() || t('account.guest')}</span>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[var(--fs-body)] font-semibold break-words">{name.trim() || t('account.guest')}</span>
             <Badge tone="info">{t('account.localProfile')}</Badge>
           </div>
-          <div className="text-[13.5px] text-[var(--muted)]">{t('account.guestHint')}</div>
+          <div className="hint">{t('account.guestHint')}</div>
         </div>
-        <Btn
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            localStorage.setItem('fc.name', name.trim());
-            toast(t('account.savedLocally'));
-          }}
-        >
-          {t('common.save')}
-        </Btn>
+        <Btn variant="outline" size="sm" onClick={save}>{t('common.save')}</Btn>
       </div>
 
       <div className="mt-5">
         <SectionTitle icon={<UserCircle size={18} />} title={t('settings.profile')} />
         <SettingCard>
           <Row label={t('settings.displayName')}>
-            <Input value={name} onValueChange={setName} className="w-52" />
+            <Input value={name} onValueChange={setName} className="min-w-[120px] flex-1 sm:flex-none sm:w-52" aria-label={t('settings.displayName')} />
           </Row>
-          <Row label="GitHub" hint={t('settings.githubUnavailable')}>
-            <Btn size="sm" variant="outline" disabled>{t('common.connect')}</Btn>
+          <Row
+            label="GitHub"
+            hint={t('settings.githubHint')}
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <Badge>{t('account.notSetUp')}</Badge>
+              <Btn size="sm" variant="outline" onClick={() => navigate('/integrations')}>{t('settings.setupLink')}</Btn>
+            </div>
           </Row>
-          <Row label="Google" hint={t('settings.googleUnavailable')}>
-            <Btn size="sm" variant="outline" disabled>{t('common.connect')}</Btn>
-          </Row>
-          <Row label={t('settings.twoFactor')} hint={t('settings.twoFactorUnavailable')}>
-            <Btn size="sm" variant="outline" disabled>{t('common.add')}</Btn>
+          <Row label="Google" hint={t('settings.googleHint')}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Badge>{t('account.notSetUp')}</Badge>
+              <Btn size="sm" variant="outline" onClick={() => navigate('/integrations')}>{t('settings.setupLink')}</Btn>
+            </div>
           </Row>
         </SettingCard>
       </div>
 
       <div className="mt-5">
+        <SectionTitle icon={<Shield size={18} />} title={t('settings.twoFactor')} />
+        <div className="card p-3.5 text-[var(--fs-small)] text-[var(--muted)]" style={{ borderStyle: 'dashed' }}>
+          {t('account.availableAfterSignIn')}
+        </div>
+      </div>
+
+      <div className="mt-5">
         <SectionTitle icon={<Shield size={18} />} title={t('settings.activeDevices')} />
-        <div className="card mt-2 p-4 text-[13.5px] text-[var(--muted)]">{t('settings.devicesUnavailable')}</div>
+        <div className="card p-3.5 text-[var(--fs-small)] text-[var(--muted)]" style={{ borderStyle: 'dashed' }}>
+          {t('account.availableAfterSignIn')}
+        </div>
       </div>
 
       <div className="mt-5 mb-8">
         <SectionTitle icon={<Trash2 size={18} />} title={t('settings.dangerZone')} />
-        <div className="card p-4 mt-2 flex items-center justify-between">
-          <p className="text-[13.5px] text-[var(--muted)]">{t('settings.deleteAccountUnavailable')}</p>
+        <div className="card p-3.5 flex items-center justify-between gap-3 flex-wrap" style={{ borderStyle: 'dashed' }}>
+          <p className="text-[var(--fs-small)] text-[var(--muted)]">{t('account.availableAfterSignIn')}</p>
           <Btn variant="danger" size="sm" disabled>{t('settings.deleteAccount')}</Btn>
         </div>
       </div>
@@ -1182,7 +1284,7 @@ export default function Settings({ tab }: { tab: string }) {
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 pb-10 pt-2">
         {query ? (
-          <div className="max-w-[720px]">
+          <div className="settings-page">
             <div className="text-[13px] text-[var(--muted)] mb-2">Results for “{query}”</div>
             {TABS.filter((x) => t(`settings.${x.id}`).toLowerCase().includes(query.toLowerCase())).map((x) => (
               <button key={x.id} type="button" className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg hover:bg-[var(--hover)] text-start" onClick={() => { navigate(`/settings/${x.id}`); setQuery(''); }}>

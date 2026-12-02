@@ -52,7 +52,7 @@ export function RuntimeStatus() {
       <div className="flex items-center gap-2">
         <div className="flex-1 min-w-0">
           <div className="text-[16px]">{t('runtime.status')}</div>
-          <p className="text-[13.5px] text-[var(--muted)] mt-0.5 leading-snug">{info.reason}</p>
+          <p className="text-[13.5px] text-[var(--muted)] mt-0.5 leading-snug">{t(`runtime.reason.${info.state}`)}</p>
         </div>
         <Badge tone={tone}>{t(`runtime.state.${info.state}`)}</Badge>
         <Btn size="sm" variant="outline" onClick={() => setOpen((v) => !v)} aria-expanded={open}>

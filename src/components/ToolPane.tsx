@@ -1118,8 +1118,8 @@ export function TerminalPanel({ compact }: { compact?: boolean }) {
             <Plus size={16} />
           </button>
           <div className="ms-auto flex items-center gap-1">
-            <Badge tone="accent">Agent</Badge>
-            <IBtn label="Split" className="w-7 h-7"><Columns2 size={16} /></IBtn>
+            <Badge tone="accent">{t('tool.agent')}</Badge>
+            <IBtn label={t('terminal.split')} className="w-7 h-7"><Columns2 size={16} /></IBtn>
           </div>
         </div>
       ) : null}
@@ -1968,10 +1968,10 @@ function ChangesPanel() {
             <div key={b.name} className="flex items-center gap-2 px-2 py-2.5 rounded-lg hover:bg-[var(--hover)]">
               <GitBranch size={16} className="text-[var(--muted)]" />
               <span className="text-[14px] flex-1 truncate font-mono" dir="ltr">{b.name}</span>
-              {b.current ? <Badge tone="accent">current</Badge> : null}
+              {b.current ? <Badge tone="accent">{t('git.current')}</Badge> : null}
               {!b.current ? (
                 <>
-                  <Btn size="sm" variant="ghost" onClick={() => checkout(b.name)}>Checkout</Btn>
+                  <Btn size="sm" variant="ghost" onClick={() => checkout(b.name)}>{t('changes.checkout')}</Btn>
                   <button
                     type="button"
                     aria-label={t('git.deleteBranch')}

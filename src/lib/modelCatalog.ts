@@ -102,16 +102,33 @@ export const flattenCatalog = (groups: CatalogGroup[]): CatalogModel[] => groups
  * The default model must have passed a real probe. Free and tools-capable
  * models win; `kilo-auto/free` wins over everything when it passed.
  */
+/** Well-known chat families that reliably support tools, best first. */
+const PREFERRED_FAMILIES = ['gpt-oss', 'llama', 'qwen', 'deepseek', 'gemma', 'mistral'];
+
+function familyRank(model: CatalogModel): number {
+  const haystack = `${model.id} ${model.label}`.toLowerCase();
+  const index = PREFERRED_FAMILIES.findIndex((f) => haystack.includes(f));
+  return index < 0 ? PREFERRED_FAMILIES.length : index;
+}
+
+/**
+ * A default may only be a model the owner already tested ok. Among those it
+ * prefers a well-known family that supports tools, so a brand-new profile never
+ * lands on an obscure or truncated id.
+ */
 export function pickDefaultModel(models: CatalogModel[]): CatalogModel | null {
   const tested = models.filter((m) => m.kind === 'chat' && m.health === 'ok');
+  if (!tested.length) return null;
+  // The aggregate free router has already been checked by the owner.
   const kilo = tested.find((m) => m.id === 'kilo-auto/free' || m.id === 'kilo-auto');
   if (kilo) return kilo;
-  if (!tested.length) return null;
   return [...tested].sort((a, b) => {
-    const free = Number(b.free) - Number(a.free);
-    if (free) return free;
     const tools = Number(b.tools) - Number(a.tools);
     if (tools) return tools;
+    const family = familyRank(a) - familyRank(b);
+    if (family) return family;
+    const free = Number(b.free) - Number(a.free);
+    if (free) return free;
     return (b.contextWindow ?? 0) - (a.contextWindow ?? 0);
   })[0];
 }

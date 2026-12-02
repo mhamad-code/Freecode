@@ -6,6 +6,7 @@ import { hydrateStore, startPersistence } from './lib/persist';
 import { hydrateSkills } from './lib/skills';
 import { useStore } from './store';
 import { loadRememberedGithubToken } from './lib/githubAuth';
+import { loadNotifications, syncNotificationChrome } from './lib/notifications';
 import './styles/index.css';
 
 applyLayerTokens();
@@ -29,6 +30,10 @@ async function boot(): Promise<void> {
   }
   // A token the user asked to remember is restored before the UI asks for it.
   await loadRememberedGithubToken();
+  // The notification centre is local-only and survives reloads.
+  const notifications = await loadNotifications();
+  useStore.getState().hydrateNotifications(notifications);
+  syncNotificationChrome(notifications.filter((n) => !n.read).length);
   startPersistence();
   syncThemeColor();
 

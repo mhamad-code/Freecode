@@ -177,8 +177,8 @@ export default function Connect({ onDone }: { onDone: (id?: string) => void }) {
               <span className="w-14 h-14 rounded-full grid place-items-center" style={{ background: '#e7f5e1', color: '#3f7a2a' }}>
                 <Check size={30} />
               </span>
-              <div className="text-[20px] font-semibold mt-3">Connected</div>
-              <p className="text-[14px] mt-1" style={{ color: '#777' }}>Returning to Integrations…</p>
+              <div className="text-[20px] font-semibold mt-3">{t('connect.connected')}</div>
+              <p className="text-[14px] mt-1" style={{ color: '#777' }}>{t('connect.returning')}</p>
             </div>
           ) : (
             <>

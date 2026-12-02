@@ -1,6 +1,6 @@
 import { deleteDB, openDB } from 'idb';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const STORES = [
   'meta',
@@ -22,6 +22,7 @@ export const STORES = [
   'vaultKeys',
   'vaultItems',
   'projectFs',
+  'notifications',
 ] as const;
 
 export type StoreName = (typeof STORES)[number];
@@ -66,6 +67,9 @@ export async function openProfileDb(profileId: string): Promise<KeyValueDB> {
         database.createObjectStore('vaultKeys');
         database.createObjectStore('vaultItems');
         database.createObjectStore('projectFs');
+      }
+      if (oldVersion < 2) {
+        database.createObjectStore('notifications').createIndex('ts', 'ts');
       }
     },
   });

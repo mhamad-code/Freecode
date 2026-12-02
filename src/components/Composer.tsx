@@ -31,7 +31,7 @@ import { probeModel, recordHealth, resolveWorkingModel } from '../lib/modelProbe
 import { loadProviders, saveProviders } from '../lib/providersStore';
 import { useCatalog } from '../lib/useCatalog';
 import type { Effort, Mode } from '../lib/types';
-import { Badge, Btn, IBtn, Kbd, Menu, MenuItem, SearchInput, Segmented, Tip, useMedia } from './ui';
+import { Badge, Btn, IBtn, Menu, MenuItem, SearchInput, Segmented, Tip, useMedia } from './ui';
 import { Popover } from './Popover';
 
 /** Demo models: only reachable with ?mock=1, never mixed into a real catalog. */
@@ -42,10 +42,11 @@ const DEMO_MODELS = [
 ];
 
 function ContextRing({ pct, onOpen }: { pct: number; onOpen: () => void }) {
+  const { t } = useI18n();
   const color = pct >= 95 ? 'var(--danger)' : pct >= 80 ? 'var(--warning)' : 'var(--accent)';
   return (
-    <Tip label="Context usage" side="top">
-      <button type="button" onClick={onOpen} aria-label="Context usage" className="grid place-items-center w-7 h-7 rounded-lg hover:bg-[var(--hover)]">
+    <Tip label={t('composer.context')} side="top">
+      <button type="button" onClick={onOpen} aria-label={t('composer.context')} className="grid place-items-center w-7 h-7 rounded-lg hover:bg-[var(--hover)]">
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
           <circle cx="10" cy="10" r="8" fill="none" stroke="var(--line-strong)" strokeWidth="2" />
           <circle
@@ -119,6 +120,14 @@ export function Composer() {
     ? session.model
     : activeModel?.label ?? defaultModel?.label ?? t('model.noWorkingShort');
   const isWide = useMedia('(min-width: 640px)');
+  // Keyboard hints are only meaningful with a real keyboard.
+  const finePointer = useMedia('(hover: hover) and (pointer: fine)');
+  const permissionLabels: Record<string, string> = {
+    ask: 'settings.permissionAskEvery',
+    risky: 'settings.permissionRisky',
+    'allow-all': 'settings.permissionAll',
+    'read-only': 'settings.permissionReadOnly',
+  };
   const running = session.status === 'running';
 
   useEffect(() => {
@@ -336,15 +345,7 @@ export function Composer() {
               style={{ minHeight: 66, maxHeight: 170, unicodeBidi: 'plaintext' }}
               rows={3}
             />
-            {!text ? (
-              <button
-                type="button"
-                onClick={() => { setText(placeholder); ref.current?.focus(); }}
-                className="mt-1 text-[15px] text-[var(--text)] hover:underline"
-              >
-                {t('chat.useSuggestion')}
-              </button>
-            ) : null}
+
 
             <Popover
               open={menu !== null}
@@ -424,10 +425,10 @@ export function Composer() {
               }
             >
               <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<Paperclip size={16} />}>{t('composer.attach')}</MenuItem>
-              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<FilePlus size={16} />}>Add from project</MenuItem>
-              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<ImagePlus size={16} />}>Attach screenshot</MenuItem>
-              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<Sparkles size={16} />}>Add MCP resource</MenuItem>
-              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<Wand2 size={16} />}>Take a snapshot</MenuItem>
+              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<FilePlus size={16} />}>{t('composer.addFromProject')}</MenuItem>
+              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<ImagePlus size={16} />}>{t('composer.attachScreenshot')}</MenuItem>
+              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<Sparkles size={16} />}>{t('composer.addMcpResource')}</MenuItem>
+              <MenuItem disabled reason={t('composer.attachmentsUnavailable')} icon={<Wand2 size={16} />}>{t('composer.takeSnapshot')}</MenuItem>
             </Menu>
 
             <Popover
@@ -439,9 +440,13 @@ export function Composer() {
               mobileSheet
               label={t('composer.model')}
               trigger={
-                <button type="button" className="flex items-center gap-1 px-1.5 h-8 w-full rounded-lg hover:bg-[var(--hover)] text-[13px] whitespace-nowrap min-w-0">
+                <button
+                  type="button"
+                  title={triggerLabel}
+                  className="flex items-center gap-1 px-1.5 h-8 w-full rounded-lg hover:bg-[var(--hover)] text-[13px] whitespace-nowrap min-w-0"
+                >
                   <span className="truncate flex-1 min-w-0">{triggerLabel}</span>
-                  <span className="text-[var(--muted)] capitalize">{session.effort}</span>
+                  <span className="text-[var(--muted)] hidden sm:inline">{t(`effort.${session.effort}`)}</span>
                   <ChevronDown size={14} className="text-[var(--muted)]" />
                 </button>
               }
@@ -537,7 +542,7 @@ export function Composer() {
                   </button>
                 ) : null}
               </div>
-              <div className="px-2 pt-2 pb-1 text-[11.5px] uppercase tracking-wide text-[var(--faint)]">Reasoning effort</div>
+              <div className="px-2 pt-2 pb-1 text-[11.5px] uppercase tracking-wide text-[var(--faint)]">{t('composer.reasoningEffort')}</div>
               <div className="px-1.5 pb-1.5">
                 <Segmented<Effort>
                   value={session.effort}
@@ -605,12 +610,14 @@ export function Composer() {
                     trigger={
                       <button type="button" className="chip h-8 gap-1.5 text-[13.5px]" aria-label={t('settings.agentPermissions')}>
                         <Shield size={15} />
-                        {useStore.getState().settings.permissionMode === 'ask' ? t('composer.permissionAsk') : 'Risk only'}
+                        {t(permissionLabels[useStore.getState().settings.permissionMode] ?? 'settings.permissionAskEvery')}
                       </button>
                     }
                   >
-                    {['Ask every time', 'Ask for risky actions only', 'Allow all in this project', 'Read-only'].map((p) => (
-                      <MenuItem key={p} onClick={() => useStore.getState().setSetting('permissionMode', p)}>{p}</MenuItem>
+                    {Object.entries(permissionLabels).map(([id, key]) => (
+                      <MenuItem key={id} onClick={() => useStore.getState().setSetting('permissionMode', id)}>
+                        {t(key)}
+                      </MenuItem>
                     ))}
                   </Menu>
                 </>
@@ -647,9 +654,11 @@ export function Composer() {
             </div>
           </div>
         </div>
-        <div className="text-[11.5px] text-[var(--faint)] text-center mt-1.5 flex items-center justify-center gap-1.5">
-          <Kbd>Enter</Kbd> {t('chat.send')} · <Kbd>Shift+Enter</Kbd> newline
-        </div>
+        {finePointer ? (
+          <div className="text-[11.5px] text-[var(--faint)] text-center mt-1.5">
+            {t(useStore.getState().settings.sendEnter ? 'chat.keyboardHintSend' : 'chat.keyboardHintNewline')}
+          </div>
+        ) : null}
       </div>
     </div>
   );

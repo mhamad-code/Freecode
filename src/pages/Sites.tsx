@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, LayoutGrid, ArrowRight } from 'lucide-react';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
-import { Btn, Chip, Dialog, PageTitle } from '../components/ui';
+import { Btn, Chip, Dialog, PageTitle, useTilt } from '../components/ui';
 import type { SiteTemplateDef } from '../lib/templates';
 
 export default function Sites() {
@@ -15,6 +15,7 @@ export default function Sites() {
   const [create, setCreate] = useState(false);
   const [describe, setDescribe] = useState('');
   const [templates, setTemplates] = useState<SiteTemplateDef[]>([]);
+  const tilt = useTilt();
 
   // The five template documents are a separate chunk until this page opens.
   useEffect(() => {
@@ -65,7 +66,12 @@ export default function Sites() {
           <p className="text-[13px] text-[var(--muted)] mt-1">{t('sites.templateHint')}</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
             {templates.map((template) => (
-              <div key={template.id} className="card p-3 flex flex-col gap-2">
+              <div
+                key={template.id}
+                className="card p-3 flex flex-col gap-2"
+                {...tilt}
+                style={{ transition: 'transform 180ms var(--ease-out)' }}
+              >
                 <div
                   className="h-20 rounded-lg relative overflow-hidden"
                   style={{
