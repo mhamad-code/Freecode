@@ -22,6 +22,7 @@ import { estimateRemaining } from '../lib/requestCounter';
 import { VaultSaveError } from '../storage/vaultDiagnostics';
 import type { LiteSetting } from '../engine/providers/lite';
 import { getLiteSetting, setLiteSetting } from '../lib/liteMode';
+import ProviderLogCard from '../components/ProviderLogCard';
 
 export default function ProvidersTab() {
   const { t } = useI18n();
@@ -303,6 +304,8 @@ export default function ProvidersTab() {
           </SettingCard>
         )}
       </div>
+
+      <ProviderLogCard />
 
       <Dialog
         open={addOpen}

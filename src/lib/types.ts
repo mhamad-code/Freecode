@@ -203,6 +203,11 @@ export interface Skill {
 export interface McpTool {
   name: string;
   enabled: boolean;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  readOnly?: boolean;
+  /** Overrides the server policy for this tool. */
+  policy?: 'ask' | 'allow' | 'block';
 }
 
 export interface McpServer {
@@ -211,8 +216,16 @@ export interface McpServer {
   transport: 'stdio' | 'HTTP' | 'SSE';
   status: 'connected' | 'connecting' | 'error' | 'disabled';
   tools: McpTool[];
+  /** Display value: the URL for HTTP/SSE, the command for a skipped stdio entry. */
   command: string;
+  url?: string;
+  /** Header name for the token; the value is session-only, never stored here. */
+  headerName?: string;
   policy: 'ask' | 'auto' | 'block';
+  latencyMs?: number;
+  lastError?: string;
+  lastTestedAt?: number;
+  protocolVersion?: string;
 }
 
 export interface HeatCell {

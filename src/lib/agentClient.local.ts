@@ -26,6 +26,9 @@ import { recordUsage } from './usageLog';
 import { getLiteSetting } from './liteMode';
 import { unifiedPatch } from './diff';
 import { headContents } from './localGit';
+import { mcpAgentTools } from './mcp';
+import { recordProviderRequest } from './providerLog';
+import type { McpServer } from './types';
 
 export interface AskRequest {
   tool: string;
@@ -51,6 +54,8 @@ export interface LiveTurnOptions {
   instructions?: string;
   /** Enabled skills, advertised so the model knows when to load one. */
   skills?: { name: string; description: string }[];
+  /** Remote MCP servers whose tools join this turn (already policy-filtered). */
+  mcp?: McpServer[];
   /** The skill the user selected in Skills mode (its body is mandatory). */
   skillBody?: { name: string; body: string };
   /** Earlier user/assistant text, so the agent keeps the conversation. */
@@ -427,6 +432,9 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         return JSON.stringify({ branch: state.git.branch, branches: Object.keys(state.gitRepo.branches) });
       },
     },
+    // Remote MCP tools: `ask` and `block` policies never reach this list as
+    // silent actions; blocked tools are dropped in mcpAgentTools.
+    ...mcpAgentTools(opts.mcp ?? []),
   ];
 
   const system = lite
@@ -507,15 +515,36 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
       };
       /** Every real request is logged for the Usage screen. */
       const chatLogged = async (next: typeof request) => {
-        const result = await registry.chat(choice.providerId, next, emit);
-        recordUsage({
-          provider: choice.providerId,
-          model: choice.modelId,
-          input: result.usage?.inTok ?? 0,
-          output: result.usage?.outTok ?? 0,
-          cached: result.usage?.cacheTok ?? 0,
-        });
-        return result;
+        const started = Date.now();
+        try {
+          const result = await registry.chat(choice.providerId, next, emit);
+          recordUsage({
+            provider: choice.providerId,
+            model: choice.modelId,
+            input: result.usage?.inTok ?? 0,
+            output: result.usage?.outTok ?? 0,
+            cached: result.usage?.cacheTok ?? 0,
+          });
+          void recordProviderRequest({
+            provider: choice.providerId,
+            model: choice.modelId,
+            outcome: 'ok',
+            latencyMs: Date.now() - started,
+            inputTokens: result.usage?.inTok,
+            outputTokens: result.usage?.outTok,
+          });
+          return result;
+        } catch (err) {
+          void recordProviderRequest({
+            provider: choice.providerId,
+            model: choice.modelId,
+            outcome: 'error',
+            status: err instanceof ProviderError ? err.status : undefined,
+            code: err instanceof ProviderError ? err.code : 'network',
+            latencyMs: Date.now() - started,
+          });
+          throw err;
+        }
       };
       try {
         return await chatLogged(request);

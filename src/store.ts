@@ -24,7 +24,9 @@ import type {
 import type { ScenarioStep } from './lib/mock/scenario';
 import { uid } from './lib/ids';
 import { builtinSkills } from './lib/builtinSkills';
-import { loadSkills, saveSkills, skillPromptList } from './lib/skills';
+import { saveSkills, skillPromptList } from './lib/skills';
+import { parseMcpServersJson, readMcpHeader, saveMcpHeader, testMcpServer } from './lib/mcp';
+import type { SiteTemplateDef } from './lib/templates';
 import { collectInstructions } from './lib/instructions';
 import { buildSummary, historyForModel } from './lib/contextWindow';
 import { parseCommand } from './lib/commands';
@@ -248,10 +250,13 @@ interface AppStore {
     fileContents?: Record<string, string>;
     binaryFiles?: Record<string, { size: number; type: string; data: string }>;
     settings?: Partial<Settings>;
+    skills?: Skill[];
     gitRepo?: GitRepo;
     gitIndex?: Record<string, string | null>;
     gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
   }) => void;
+  /** Skills hydrated from IndexedDB after the profile loads. */
+  setSkills: (skills: Skill[]) => void;
 
   mode: 'code' | 'chat';
   setMode: (m: 'code' | 'chat') => void;
@@ -374,6 +379,28 @@ interface AppStore {
   mcp: McpServer[];
   toggleMcp: (id: string) => void;
   toggleMcpTool: (serverId: string, tool: string) => void;
+  addMcpServer: (input: {
+    name: string;
+    url: string;
+    transport: 'http' | 'sse';
+    headerName?: string;
+    /** Session-only; never persisted in the profile. */
+    headerValue?: string;
+    policy?: 'ask' | 'auto' | 'block';
+  }) => string;
+  updateMcpServer: (
+    id: string,
+    patch: Partial<Pick<McpServer, 'name' | 'url' | 'transport' | 'policy' | 'headerName' | 'status'>>,
+  ) => void;
+  removeMcpServer: (id: string) => void;
+  /** Real initialize + tools/list with a measured latency. */
+  testMcp: (id: string) => Promise<{ ok: boolean; latencyMs: number; tools?: number; error?: string }>;
+  setMcpPolicy: (id: string, policy: 'ask' | 'auto' | 'block') => void;
+  setMcpToolPolicy: (serverId: string, tool: string, policy: 'ask' | 'allow' | 'block') => void;
+  importMcp: (json: string) => { added: number; skipped: { name: string; reason: string }[] };
+
+  /** Writes a bundled static template into the project and starts a chat. */
+  applyTemplate: (template: SiteTemplateDef) => string | null;
 
   usage: UsageReport;
   sessionUsage: { context: number; cost: number; tokens: number };
@@ -442,6 +469,7 @@ export const useStore = create<AppStore>((set, get) => ({
         payload.activeSessionId && payload.sessions.some((x) => x.id === payload.activeSessionId)
           ? payload.activeSessionId
           : payload.sessions[0].id;
+      const importedSkills = payload.skills?.length ? payload.skills : undefined;
       const gitRepo = payload.gitRepo ?? s.gitRepo;
       const gitIndex = payload.gitIndex ?? {};
       const gitHunkState = payload.gitHunkState ?? {};
@@ -449,6 +477,13 @@ export const useStore = create<AppStore>((set, get) => ({
         sessions: payload.sessions,
         activeSessionId: active,
         settings: payload.settings ? { ...s.settings, ...payload.settings } : s.settings,
+        ...(importedSkills
+          ? (() => {
+              const keep = new Map(s.skills.map((skill) => [skill.id, skill]));
+              for (const skill of importedSkills) keep.set(skill.id, skill);
+              return { skills: [...keep.values()] };
+            })()
+          : {}),
         binaryFiles: payload.binaryFiles ?? s.binaryFiles,
         gitRepo,
         gitIndex,
@@ -483,7 +518,7 @@ export const useStore = create<AppStore>((set, get) => ({
       integrations: INTEGRATION_CATALOG,
       skills: builtinSkills(),
       activeSkill: null,
-      mcp: [],
+      mcp: [], // MCP server settings are session state; no demo servers ship
       usage: EMPTY_USAGE,
       sessionUsage: { context: 0, cost: 0, tokens: 0 },
     });
@@ -996,6 +1031,33 @@ export const useStore = create<AppStore>((set, get) => ({
       git: gitFor(s, contents),
     }));
   },
+  applyTemplate: (template) => {
+    set((s) => {
+      let tree = s.files;
+      const contents = { ...s.fileContents };
+      let log = s.fsLog;
+      for (const [path, text] of Object.entries(template.files)) {
+        const isNew = s.fileContents[path] === undefined;
+        contents[path] = text;
+        tree = insertFile(tree, path, isNew ? 'A' : 'M');
+        log = pushLog(log, 'template', path);
+        void syncFile(path, text);
+      }
+      const session = newChatSession();
+      session.title = template.name;
+      return {
+        files: tree,
+        fileContents: contents,
+        fsLog: log,
+        git: gitFor(s, contents),
+        sessions: [...s.sessions, session],
+        activeSessionId: session.id,
+        openFilePath: 'index.html',
+        toolOpen: false,
+      };
+    });
+    return template.name;
+  },
   saveFile: (path, content) =>
     set((s) => {
       const walk = (nodes: FileNode[]): FileNode[] =>
@@ -1338,14 +1400,15 @@ export const useStore = create<AppStore>((set, get) => ({
           : i,
       ),
     })),
-  skills: loadSkills(),
+  skills: builtinSkills(),
+  setSkills: (skills) => set({ skills }),
   activeSkill: null,
   toggleSkill: (id) =>
     set((s) => {
       const skills = s.skills.map((k) =>
         k.id === id ? { ...k, enabled: !k.enabled } : k,
       );
-      saveSkills(skills);
+      void saveSkills(skills);
       return { skills };
     }),
   addSkill: (name, description, body) =>
@@ -1364,19 +1427,19 @@ export const useStore = create<AppStore>((set, get) => ({
         },
         ...s.skills.filter((k) => k.id !== name),
       ];
-      saveSkills(skills);
+      void saveSkills(skills);
       return { skills, activeSkill: name };
     }),
   installSkill: (skill) =>
     set((s) => {
       const skills = [skill, ...s.skills.filter((k) => k.id !== skill.id)];
-      saveSkills(skills);
+      void saveSkills(skills);
       return { skills };
     }),
   updateSkill: (id, patch) =>
     set((s) => {
       const skills = s.skills.map((k) => (k.id === id ? { ...k, ...patch } : k));
-      saveSkills(skills);
+      void saveSkills(skills);
       return { skills };
     }),
   removeSkill: (id) =>
@@ -1386,13 +1449,13 @@ export const useStore = create<AppStore>((set, get) => ({
       const skills = builtin
         ? s.skills.map((k) => (k.id === id ? { ...builtin } : k))
         : s.skills.filter((k) => k.id !== id);
-      saveSkills(skills);
+      void saveSkills(skills);
       return { skills, activeSkill: s.activeSkill === id ? null : s.activeSkill };
     }),
   markSkillUsed: (id) =>
     set((s) => {
       const skills = s.skills.map((k) => (k.id === id ? { ...k, used: k.used + 1 } : k));
-      saveSkills(skills);
+      void saveSkills(skills);
       return { skills };
     }),
   setActiveSkill: (activeSkill) => set({ activeSkill }),
@@ -1452,6 +1515,105 @@ export const useStore = create<AppStore>((set, get) => ({
           : m,
       ),
     })),
+  addMcpServer: (input) => {
+    const id = uid();
+    const url = input.url.trim();
+    const server: McpServer = {
+      id,
+      name: input.name.trim() || 'MCP server',
+      url,
+      command: url,
+      transport: input.transport === 'sse' ? 'SSE' : 'HTTP',
+      status: 'connecting',
+      tools: [],
+      headerName: input.headerName?.trim() || undefined,
+      policy: input.policy ?? 'ask',
+    };
+    // The token lives in sessionStorage only; the profile keeps its name.
+    if (input.headerValue) saveMcpHeader(id, input.headerValue);
+    set((s) => ({ mcp: [...s.mcp, server] }));
+    void get().testMcp(id);
+    return id;
+  },
+  updateMcpServer: (id, patch) =>
+    set((s) => ({
+      mcp: s.mcp.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              ...patch,
+              command: patch.url ?? m.command,
+              // A new URL invalidates the tools the old endpoint advertised.
+              tools: patch.url && patch.url !== m.url ? [] : m.tools,
+            }
+          : m,
+      ),
+    })),
+  removeMcpServer: (id) =>
+    set((s) => ({ mcp: s.mcp.filter((m) => m.id !== id) })),
+  testMcp: async (id) => {
+    const server = get().mcp.find((m) => m.id === id);
+    if (!server) return { ok: false, latencyMs: 0, error: 'Unknown server' };
+    if (!server.url) return { ok: false, latencyMs: 0, error: 'This server has no URL' };
+    const wasDisabled = server.status === 'disabled';
+    set((s) => ({
+      mcp: s.mcp.map((m) => (m.id === id ? { ...m, status: wasDisabled ? 'disabled' : 'connecting', lastError: undefined } : m)),
+    }));
+    const header = readMcpHeader(id);
+    const result = await testMcpServer(server, {
+      header: header ? { name: server.headerName || 'Authorization', value: header } : undefined,
+    });
+    set((s) => ({
+      mcp: s.mcp.map((m) => {
+        if (m.id !== id) return m;
+        const previous = new Map(m.tools.map((tool) => [tool.name, tool]));
+        const tools = result.ok
+          ? (result.tools ?? []).map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+              readOnly: tool.readOnly,
+              enabled: previous.get(tool.name)?.enabled ?? true,
+              policy: previous.get(tool.name)?.policy,
+            }))
+          : m.tools;
+        return {
+          ...m,
+          status: result.ok ? (m.status === 'disabled' ? 'disabled' : 'connected') : 'error',
+          tools,
+          latencyMs: result.latencyMs,
+          lastError: result.error,
+          lastTestedAt: Date.now(),
+          protocolVersion: result.protocolVersion,
+        };
+      }),
+    }));
+    return { ok: result.ok, latencyMs: result.latencyMs, tools: result.tools?.length, error: result.error };
+  },
+  setMcpPolicy: (id, policy) =>
+    set((s) => ({ mcp: s.mcp.map((m) => (m.id === id ? { ...m, policy } : m)) })),
+  setMcpToolPolicy: (serverId, tool, policy) =>
+    set((s) => ({
+      mcp: s.mcp.map((m) =>
+        m.id === serverId
+          ? { ...m, tools: m.tools.map((t) => (t.name === tool ? { ...t, policy } : t)) }
+          : m,
+      ),
+    })),
+  importMcp: (json) => {
+    const parsed = parseMcpServersJson(json);
+    for (const draft of parsed.servers) {
+      get().addMcpServer({
+        name: draft.name,
+        url: draft.url,
+        transport: draft.transport,
+        headerName: draft.header?.name,
+        headerValue: draft.header?.value,
+        policy: 'ask',
+      });
+    }
+    return { added: parsed.servers.length, skipped: parsed.skipped };
+  },
 
   usage: EMPTY_USAGE,
   sessionUsage: { context: 0, cost: 0, tokens: 0 },
@@ -1674,6 +1836,7 @@ async function runLive(
       files: get().fileContents,
       instructions: collectInstructions(get().fileContents, get().globalInstructions).text,
       skills: skillPromptList(get().skills),
+      mcp: get().mcp,
       skillBody: (() => {
         const skill = get().skills.find((s) => s.id === get().activeSkill && s.enabled);
         return skill ? { name: skill.name, body: skill.body ?? '' } : undefined;

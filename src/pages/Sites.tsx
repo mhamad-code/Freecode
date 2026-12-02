@@ -1,15 +1,31 @@
-import { useState } from 'react';
-import { Plus, LayoutGrid } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Plus, LayoutGrid, ArrowRight } from 'lucide-react';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
 import { Btn, Chip, Dialog, PageTitle } from '../components/ui';
+import type { SiteTemplateDef } from '../lib/templates';
 
 export default function Sites() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const toast = useStore((s) => s.toast);
   const newSession = useStore((s) => s.newSession);
+  const applyTemplate = useStore((s) => s.applyTemplate);
   const [create, setCreate] = useState(false);
   const [describe, setDescribe] = useState('');
+  const [templates, setTemplates] = useState<SiteTemplateDef[]>([]);
+
+  // The five template documents are a separate chunk until this page opens.
+  useEffect(() => {
+    let alive = true;
+    void import('../lib/templates').then((module) => {
+      if (alive) setTemplates(module.SITE_TEMPLATES);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   return (
     <div className="h-full overflow-y-auto overflow-x-hidden">
@@ -41,10 +57,49 @@ export default function Sites() {
           <span className="text-[15px] text-[var(--muted)]">{t('sites.startScratchSub')}</span>
         </button>
 
-        <div className="card mt-4 p-8 text-center">
-          <LayoutGrid size={24} className="mx-auto text-[var(--faint)]" />
-          <div className="text-[16px] font-semibold mt-2">{t('sites.emptyTitle')}</div>
-          <p className="text-[13.5px] text-[var(--muted)] mt-1 max-w-[380px] mx-auto">{t('sites.emptyBody')}</p>
+        <div className="mt-6">
+          <div className="flex items-center gap-2">
+            <LayoutGrid size={18} className="text-[var(--muted)]" />
+            <h2 className="text-[16.5px] font-semibold">{t('sites.templates')}</h2>
+          </div>
+          <p className="text-[13px] text-[var(--muted)] mt-1">{t('sites.templateHint')}</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
+            {templates.map((template) => (
+              <div key={template.id} className="card p-3 flex flex-col gap-2">
+                <div
+                  className="h-20 rounded-lg relative overflow-hidden"
+                  style={{
+                    background: `linear-gradient(135deg, color-mix(in srgb, ${template.accent} 22%, var(--panel)), var(--panel))`,
+                    border: '1px solid var(--line)',
+                  }}
+                  aria-hidden
+                >
+                  <span className="absolute inset-x-3 top-3 h-2 rounded-full" style={{ background: template.accent, opacity: 0.7 }} />
+                  <span className="absolute inset-x-3 top-7 h-1.5 w-2/3 rounded-full" style={{ background: 'var(--line-strong)' }} />
+                  <span className="absolute inset-x-3 top-10 h-1.5 w-1/2 rounded-full" style={{ background: 'var(--line)' }} />
+                </div>
+                <div className="flex-1">
+                  <div className="text-[15px] font-semibold">{template.name}</div>
+                  <p className="text-[12.5px] text-[var(--muted)] mt-0.5 leading-relaxed">{template.description}</p>
+                  <div className="text-[11.5px] text-[var(--faint)] mt-1.5">
+                    {t('sites.fileCount', { count: String(Object.keys(template.files).length) })}
+                  </div>
+                </div>
+                <Btn
+                  size="sm"
+                  variant="inverse"
+                  onClick={() => {
+                    const applied = applyTemplate(template);
+                    if (!applied) return;
+                    navigate('/');
+                    toast(t('sites.applied', { name: applied }));
+                  }}
+                >
+                  {t('sites.useTemplate')} <ArrowRight size={14} />
+                </Btn>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 

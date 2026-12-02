@@ -3,6 +3,7 @@ import type { Settings } from '../store';
 import type { Session } from './types';
 import { safePath } from '../storage/projectFs';
 import type { Checkpoint } from './checkpoints';
+import type { Skill } from './types';
 
 /**
  * The `.freecode` archive: one ZIP with `manifest.json` (settings, sessions and
@@ -22,6 +23,7 @@ export interface ArchiveManifest {
   settings?: Partial<Settings>;
   sessions: Session[];
   checkpoints: Checkpoint[];
+  skills?: Skill[];
 }
 
 export interface ArchivePayload {
@@ -29,6 +31,7 @@ export interface ArchivePayload {
   activeSessionId: string;
   sessions: Session[];
   checkpoints: Checkpoint[];
+  skills?: Skill[];
   files: Record<string, string>;
 }
 
@@ -55,6 +58,7 @@ export function buildArchive(payload: ArchivePayload): Uint8Array {
     settings: payload.settings,
     sessions: payload.sessions,
     checkpoints: payload.checkpoints,
+    skills: payload.skills,
   };
   const entries: Record<string, Uint8Array> = {
     [MANIFEST]: strToU8(JSON.stringify(manifest, null, 2)),
@@ -122,6 +126,11 @@ export function readArchive(bytes: Uint8Array): Archive {
       checkpoints: Array.isArray(manifest.checkpoints)
         ? (manifest.checkpoints as Checkpoint[])
         : [],
+      skills: Array.isArray(manifest.skills)
+        ? (manifest.skills as Skill[]).filter(
+            (skill) => skill && typeof skill.name === 'string' && typeof skill.description === 'string',
+          )
+        : undefined,
     },
     files,
   };

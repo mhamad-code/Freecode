@@ -36,6 +36,14 @@ const FIXTURES = [
   'sk-live-9f2b',
 ];
 
+/**
+ * The project's own repository URL is a real link on the Support/About pages,
+ * not demo data. Only that exact URL is neutralised; a bare "mhamad-code"
+ * anywhere else still fails the guard.
+ */
+const OWN_REPO = 'https://github.com/mhamad-code/Freecode';
+const neutralize = (text) => text.split(OWN_REPO).join('https://github.com/OWNER/REPO');
+
 const walk = (dir, out = []) => {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -62,7 +70,7 @@ for (const file of walk('dist')) {
     mockChunks += 1;
     continue;
   }
-  const text = readFileSync(file, 'utf8');
+  const text = neutralize(readFileSync(file, 'utf8'));
   for (const needle of [...FIXTURES, ...CLAIMS]) {
     if (text.includes(needle)) {
       console.error(`FAIL ${file}: contains "${needle}"`);
@@ -72,7 +80,7 @@ for (const file of walk('dist')) {
 }
 
 if (mockChunks === 0) console.warn('note: no mock chunk found in dist (fixtures fully tree-shaken)');
-const source = walkSource('src').map((file) => readFileSync(file, 'utf8')).join('\n');
+const source = neutralize(walkSource('src').map((file) => readFileSync(file, 'utf8')).join('\n'));
 for (const needle of CLAIMS) {
   if (source.includes(needle)) {
     console.error(`FAIL src: still claims "${needle}"`);

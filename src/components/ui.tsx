@@ -390,14 +390,14 @@ export function SectionTitle({
   help,
   className,
 }: {
-  icon: ReactNode;
+  icon?: ReactNode;
   title: string;
   help?: string;
   className?: string;
 }) {
   return (
     <div className={clsx('flex items-center gap-2', className)}>
-      <span className="text-[var(--muted)] grid place-items-center">{icon}</span>
+      {icon ? <span className="text-[var(--muted)] grid place-items-center">{icon}</span> : null}
       <h3 className="text-[17px] font-semibold leading-tight whitespace-nowrap">{title}</h3>
       {help ? (
         <Tip label={help} side="top">

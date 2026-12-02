@@ -1,7 +1,12 @@
 import { builtinSkills } from './builtinSkills';
 import type { Skill } from './types';
+import { openProfileDb, type KeyValueDB } from '../storage/db';
+import { PROFILE_ID } from './profile';
 
-export const SKILLS_KEY = 'fc.skills';
+/** Skills live in IndexedDB now; the old localStorage key is migrated once. */
+export const SKILLS_STORE = 'skills';
+export const SKILLS_RECORD = 'list';
+export const LEGACY_SKILLS_KEY = 'fc.skills';
 export const SKILL_MAX_BODY = 24_000;
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -121,29 +126,23 @@ export async function fetchSkillFromUrl(
   return skillFromParsed(parseSkillMd(text), deps.scope ?? 'global', 'github');
 }
 
+/** Keeps only entries that look like a skill; older records stay readable. */
+export function normalizeSkills(raw: unknown): Skill[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (entry): entry is Skill =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      typeof (entry as Skill).name === 'string' &&
+      typeof (entry as Skill).description === 'string',
+  );
+}
+
 /** Built-ins merged with what the user installed (user entries win). */
-export function loadSkills(): Skill[] {
-  let saved: Skill[] = [];
-  try {
-    const raw = localStorage.getItem(SKILLS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        saved = parsed.filter(
-          (entry): entry is Skill =>
-            typeof entry === 'object' &&
-            entry !== null &&
-            typeof (entry as Skill).name === 'string' &&
-            typeof (entry as Skill).description === 'string',
-        );
-      }
-    }
-  } catch {
-    saved = [];
-  }
+export function mergeSkills(saved: Skill[]): Skill[] {
   const byId = new Map<string, Skill>();
   for (const skill of builtinSkills()) byId.set(skill.id, skill);
-  for (const skill of saved) {
+  for (const skill of normalizeSkills(saved)) {
     const base = byId.get(skill.id);
     if (base && base.source === 'builtin' && !skill.body) {
       byId.set(skill.id, { ...base, ...skill, body: base.body });
@@ -154,13 +153,57 @@ export function loadSkills(): Skill[] {
   return [...byId.values()];
 }
 
-export function saveSkills(list: Skill[]): void {
+async function skillsDb(db?: KeyValueDB): Promise<KeyValueDB> {
+  return db ?? openProfileDb(PROFILE_ID);
+}
+
+/** The stored list only (no built-ins); used by export and migration tests. */
+export async function readStoredSkills(db?: KeyValueDB): Promise<Skill[]> {
+  const handle = await skillsDb(db);
+  return normalizeSkills(await handle.get(SKILLS_STORE, SKILLS_RECORD));
+}
+
+export async function saveSkills(list: Skill[], db?: KeyValueDB): Promise<void> {
+  const handle = await skillsDb(db);
+  await handle.put(SKILLS_STORE, list, SKILLS_RECORD);
+}
+
+/** Reads and removes the old localStorage list, if there is one. */
+export function takeLegacySkills(): Skill[] | null {
   try {
-    // Only what differs from a pristine built-in needs storing, but storing the
-    // whole list keeps scopes and edits simple and the list is small.
-    localStorage.setItem(SKILLS_KEY, JSON.stringify(list));
+    const raw = localStorage.getItem(LEGACY_SKILLS_KEY);
+    if (!raw) return null;
+    localStorage.removeItem(LEGACY_SKILLS_KEY);
+    const saved = normalizeSkills(JSON.parse(raw) as unknown);
+    return saved.length ? saved : null;
   } catch {
-    // storage unavailable: skills still work for this session
+    return null;
+  }
+}
+
+/**
+ * Startup read: IndexedDB first, then a one-time migration of the
+ * localStorage list written by earlier builds.
+ */
+export async function hydrateSkills(db?: KeyValueDB): Promise<Skill[]> {
+  const handle = await skillsDb(db);
+  let saved = normalizeSkills(await handle.get(SKILLS_STORE, SKILLS_RECORD));
+  if (!saved.length) {
+    const legacy = takeLegacySkills();
+    if (legacy?.length) {
+      saved = legacy;
+      await handle.put(SKILLS_STORE, legacy, SKILLS_RECORD);
+    }
+  }
+  return mergeSkills(saved);
+}
+
+/** The installed entries, for the `.freecode` archive. */
+export async function skillsForArchive(): Promise<Skill[]> {
+  try {
+    return await readStoredSkills();
+  } catch {
+    return [];
   }
 }
 

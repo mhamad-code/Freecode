@@ -28,6 +28,12 @@ export default defineConfig({
       timeout: 30_000,
     },
     {
+      command: 'node scripts/fake-mcp.mjs 3211',
+      url: 'http://127.0.0.1:3211/__log',
+      reuseExistingServer: true,
+      timeout: 30_000,
+    },
+    {
       command: 'node scripts/serve-dist.mjs 3100',
       url: 'http://127.0.0.1:3100',
       reuseExistingServer: true,

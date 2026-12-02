@@ -10,6 +10,9 @@ import Settings from '../pages/Settings';
 import Integrations from '../pages/Integrations';
 import Connect from '../pages/Connect';
 import Sites from '../pages/Sites';
+import Support from '../pages/Support';
+import Privacy from '../pages/Privacy';
+import About from '../pages/About';
 
 function useApplyTheme() {
   const themeId = useStore((s) => s.themeId);
@@ -139,6 +142,9 @@ function Inner() {
       <Route path="/settings/*" element={<SettingsRoute />} />
       <Route path="/integrations" element={<Integrations />} />
       <Route path="/sites" element={<Sites />} />
+      <Route path="/support" element={<Support />} />
+      <Route path="/privacy" element={<Privacy />} />
+      <Route path="/about" element={<About />} />
       <Route path="*" element={<Navigate to="/" replace />} />
       <Route
         path="/connect/:service"

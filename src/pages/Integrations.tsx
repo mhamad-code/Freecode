@@ -5,6 +5,15 @@ import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
 import { Badge, Btn, Dialog, PageTitle, SearchInput } from '../components/ui';
 import { ServiceTile } from '../components/ServiceLogo';
+import { hasIntegrationToken, integrationBasis, integrationSpec } from '../lib/integrationRegistry';
+
+function BasisBadge({ id }: { id: string }) {
+  const { t } = useI18n();
+  const basis = integrationBasis(id);
+  if (basis === 'ready') return <Badge tone="accent">{t('integrations.ready')}</Badge>;
+  if (basis === 'proxy') return <Badge tone="warning">{t('integrations.needsProxy')}</Badge>;
+  return <Badge>{t('integrations.soon')}</Badge>;
+}
 
 export default function Integrations() {
   const { t } = useI18n();
@@ -30,7 +39,7 @@ export default function Integrations() {
           <Btn variant="inverse" disabled title={t('integrations.customUnavailable')}>{t('integrations.custom')}</Btn>
         </div>
 
-        <p className="card mt-4 p-3 text-[13px] text-[var(--muted)]">{t('integrations.localOnly')}</p>
+        <p className="card mt-4 p-3 text-[13px] text-[var(--muted)] leading-relaxed">{t('integrations.statesHint')}</p>
         <div className="mt-5 text-[15px] text-[var(--muted)]">{t('integrations.connected')}</div>
         <div className="mt-2 flex flex-col gap-3">
           {connected.length === 0 ? (
@@ -41,6 +50,7 @@ export default function Integrations() {
               <div className="flex items-center gap-3">
                 <ServiceTile integration={service} />
                 <span className="text-[19px] sm:text-[20px] font-semibold flex-1 min-w-0 truncate">{service.name}</span>
+                <BasisBadge id={service.id} />
                 <Btn variant="inverse" size="sm" className="text-[13px] px-2.5 gap-1.5" onClick={() => navigate(`/connect/${service.id}`)}>
                   <Plus size={14} />
                   {t('integrations.addAccount')}
@@ -56,6 +66,9 @@ export default function Integrations() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="text-[15.5px] truncate" dir="auto">{a.name}</span>
+                        {integrationSpec(service.id)?.probe && !hasIntegrationToken(service.id) ? (
+                          <Badge tone="warning">{t('integrations.needsReconnect')}</Badge>
+                        ) : null}
                         {a.status === 'reauth' ? <Badge tone="warning">{t('integrations.needsReconnect')}</Badge> : null}
                         {a.status === 'error' ? <Badge tone="danger">Error</Badge> : null}
                       </div>
@@ -88,7 +101,13 @@ export default function Integrations() {
               style={{ minHeight: 64 }}
             >
               <ServiceTile integration={service} />
-              <span className="text-[17px] font-medium flex-1 min-w-0 truncate">{service.name}</span>
+              <span className="text-[17px] font-medium flex-1 min-w-0 text-start">
+                <span className="block truncate">{service.name}</span>
+                <span className="block text-[12px] text-[var(--muted)] font-normal truncate">
+                  {integrationSpec(service.id)?.reason ?? t('integrations.soonReason')}
+                </span>
+              </span>
+              <BasisBadge id={service.id} />
               <span className="text-[var(--muted)] pe-1"><Plus size={20} /></span>
             </button>
           ))}

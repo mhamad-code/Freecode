@@ -220,11 +220,11 @@ export function Rail() {
             <MenuItem icon={<Copy size={16} />} onClick={() => { void navigator.clipboard?.writeText(window.location.origin); useStore.getState().toast(t('share.linkCopied')); }}>
               {t('share.copyLink')}
             </MenuItem>
-            <MenuItem disabled reason={t('help.reportUnavailable')} icon={<Bug size={16} />}>
+            <MenuItem icon={<Bug size={16} />} onClick={() => navigate('/support')}>
               {t('share.report')}
             </MenuItem>
-            <MenuItem disabled reason={t('share.whatsNewUnavailable')} icon={<Sparkles size={16} />}>
-              {t('share.whatsNew')}
+            <MenuItem icon={<Sparkles size={16} />} onClick={() => navigate('/about')}>
+              {t('about.title')}
             </MenuItem>
             <div className="flex items-center gap-2 mt-2 px-1 text-[13.5px] text-[var(--muted)]">
               <Flame size={15} /> <span>{t('drawer.streak', { n: streak.current })}</span>
@@ -242,13 +242,13 @@ export function Rail() {
             </IBtn>
           }
         >
-          <MenuItem disabled reason={t('help.docsUnavailable')} icon={<BookOpen size={16} />}>Docs</MenuItem>
+          <MenuItem icon={<BookOpen size={16} />} onClick={() => navigate('/support')}>{t('support.title')}</MenuItem>
           <MenuItem icon={<Keyboard size={16} />} shortcut="?" onClick={() => navigate('/settings/keyboard')}>
-            Shortcuts
+            {t('support.shortcuts')}
           </MenuItem>
-          <MenuItem disabled reason={t('help.reportUnavailable')} icon={<Bug size={16} />}>Report issue</MenuItem>
-          <MenuItem disabled reason={t('share.whatsNewUnavailable')} icon={<Sparkles size={16} />}>What&apos;s new</MenuItem>
-          <MenuItem disabled reason={t('help.discordUnavailable')} icon={<MessageCircle size={16} />}>Discord</MenuItem>
+          <MenuItem icon={<Bug size={16} />} onClick={() => navigate('/support')}>{t('support.reportIssue')}</MenuItem>
+          <MenuItem icon={<Sparkles size={16} />} onClick={() => navigate('/about')}>{t('about.title')}</MenuItem>
+          <MenuItem icon={<MessageCircle size={16} />} onClick={() => navigate('/privacy')}>{t('privacy.title')}</MenuItem>
         </Menu>
         <Menu
           width={250}
@@ -428,7 +428,7 @@ export function Drawer() {
           <button
             type="button"
             className="flex items-center gap-2 text-[15px]"
-            onClick={() => { void navigator.clipboard?.writeText(window.location.origin); useStore.getState().toast(t('share.linkCopied')); }}
+            onClick={() => navigate('/support')}
           >
             <Gift size={18} />
             <span>{t('drawer.share')}</span>

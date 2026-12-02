@@ -26,6 +26,7 @@ let callSeq = 0;
 
 const scenarioOf = (text) => {
   const lower = text.toLowerCase();
+  if (lower.includes('mcp')) return 'mcp';
   if (lower.includes('notools')) return 'notools';
   if (lower.includes('use the skill')) return 'skill';
   if (lower.includes('plain')) return 'plain';
@@ -144,6 +145,7 @@ const server = createServer((req, res) => {
       lastUser,
       toolMessages,
       messageCount: messages.length,
+      toolNames: tools.map((tool) => tool.function?.name ?? tool.name),
       system: messages.find((m) => m.role === 'system')?.content ?? '',
     });
 
@@ -174,6 +176,10 @@ const server = createServer((req, res) => {
       const id = `call_${callSeq}`;
       if (scenario === 'skill') {
         toolReply(res, id, 'use_skill', { name: 'debugging' });
+        return;
+      }
+      if (scenario === 'mcp') {
+        toolReply(res, id, 'mcp__files__echo', { text: 'hello from the fake model' });
         return;
       }
       if (scenario === 'stop') {

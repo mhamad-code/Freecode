@@ -53,6 +53,7 @@ import {
 } from '../components/ui';
 import { RuntimeStatus } from '../components/RuntimeBanner';
 import ProvidersTab from './ProvidersTab';
+import McpSettings from '../components/McpSettings';
 import { readBackup } from '../lib/backup';
 import {
   archiveName,
@@ -68,7 +69,9 @@ import type { Skill } from '../lib/types';
 import {
   fetchSkillFromUrl,
   parseSkillMd,
+  saveSkills,
   skillFromParsed,
+  skillsForArchive,
   toSkillMd,
   validateSkillName,
 } from '../lib/skills';
@@ -109,6 +112,7 @@ function Select({ value, options, onChange }: { value: string; options: string[]
 /* ------------------------------- general ------------------------------- */
 function GeneralTab() {
   const { t, lang } = useI18n();
+  const navigate = useNavigate();
   const settings = useStore((s) => s.settings);
   const set = useStore((s) => s.setSetting);
   const setLang = useStore((s) => s.setLang);
@@ -117,7 +121,7 @@ function GeneralTab() {
   const [confirm, setConfirm] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  const doExport = () => {
+  const doExport = async () => {
     const st = useStore.getState();
     const name = archiveName();
     downloadArchive(
@@ -127,6 +131,8 @@ function GeneralTab() {
         activeSessionId: st.activeSessionId,
         sessions: st.sessions,
         checkpoints: exportCheckpoints(),
+        // Installed skills live in IndexedDB, so they are read for the archive.
+        skills: await skillsForArchive(),
         files: st.fileContents,
       }),
     );
@@ -137,11 +143,16 @@ function GeneralTab() {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (isArchive(bytes)) {
         const archive = readArchive(bytes);
+        if (archive.manifest.skills?.length) {
+          // Keep the imported skills after a reload, not only in this session.
+          await saveSkills(archive.manifest.skills).catch(() => undefined);
+        }
         applySnapshot({
           settings: archive.manifest.settings,
           activeSessionId: archive.manifest.activeSessionId,
           sessions: archive.manifest.sessions,
           checkpoints: archive.manifest.checkpoints,
+          skills: archive.manifest.skills,
           fileContents: archive.files,
           files: treeFromContents(archive.files),
         });
@@ -210,11 +221,11 @@ function GeneralTab() {
 
       <div className="mb-4">
         <SectionTitle icon={<Sparkles size={18} />} title={t('settings.feedback')} />
-        <div className="card p-3 flex items-center gap-2">
-          <Btn variant="inverse" className="flex-1" disabled title={t('settings.feedbackUnavailable')}>{t('settings.reportIssue')}</Btn>
-          <Btn variant="inverse" className="w-9 px-0" aria-label="Discord" disabled title={t('settings.discordUnavailable')}>
-            <ExternalLink size={17} />
-          </Btn>
+        <div className="card p-3 flex flex-wrap items-center gap-2">
+          <Btn variant="inverse" className="flex-1" onClick={() => navigate('/support')}>{t('support.title')}</Btn>
+          <Btn variant="inverse" onClick={() => navigate('/privacy')}>{t('privacy.title')}</Btn>
+          <Btn variant="inverse" onClick={() => navigate('/about')}>{t('about.title')}</Btn>
+          <ExternalLink size={17} className="text-[var(--faint)]" />
         </div>
       </div>
 
@@ -1139,71 +1150,6 @@ function AccountTab() {
   );
 }
 
-/* ------------------------------- mcp ------------------------------- */
-function McpTab() {
-  const { t } = useI18n();
-  const servers = useStore((s) => s.mcp);
-  const toggle = useStore((s) => s.toggleMcp);
-  const toggleTool = useStore((s) => s.toggleMcpTool);
-  const [open, setOpen] = useState<string | null>('fs');
-
-  return (
-    <div className="max-w-[720px]">
-      <div className="flex items-center justify-between gap-2">
-        <PageTitle>MCP servers</PageTitle>
-        <div className="flex gap-2 mb-4">
-          <Btn variant="inverse" size="sm" disabled title={t('settings.mcpUnavailable')}>{t('common.add')}</Btn>
-          <Btn variant="outline" size="sm" disabled title={t('settings.mcpUnavailable')}>Import JSON</Btn>
-        </div>
-      </div>
-      <div className="flex flex-col gap-3">
-        {servers.map((s) => {
-          const dot = s.status === 'connected' ? 'var(--success)' : s.status === 'error' ? 'var(--danger)' : s.status === 'connecting' ? 'var(--warning)' : 'var(--faint)';
-          return (
-            <div key={s.id} className="card p-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-[10px] grid place-items-center" style={{ background: 'var(--elevated)', border: '1px solid var(--line)' }}>
-                  <Plug size={17} />
-                </div>
-                <button type="button" className="flex-1 text-start min-w-0" onClick={() => setOpen(open === s.id ? null : s.id)}>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[15.5px] font-semibold">{s.name}</span>
-                    <Badge>{s.transport}</Badge>
-                    <span className="w-2 h-2 rounded-full" style={{ background: dot }} />
-                    <span className="text-[12px] text-[var(--faint)]">{s.tools.length} tools</span>
-                  </div>
-                </button>
-                <Switch checked={s.status !== 'disabled'} onChange={() => toggle(s.id)} label={s.name} />
-                <ChevronDown size={16} className="text-[var(--muted)] cursor-pointer" style={{ transform: open === s.id ? undefined : 'rotate(-90deg)' }} onClick={() => setOpen(open === s.id ? null : s.id)} />
-              </div>
-              {open === s.id ? (
-                <div className="mt-3 pt-3 border-t border-[var(--line)]">
-                  <div className="flex items-center gap-2">
-                    <code className="code-chip truncate flex-1" dir="ltr">{s.command}</code>
-                    <Btn size="sm" variant="outline" disabled title={t('settings.mcpUnavailable')}>Test connection</Btn>
-                  </div>
-                  <div className="mt-3 flex flex-col gap-1.5">
-                    {s.tools.map((tool) => (
-                      <div key={tool.name} className="flex items-center gap-2 text-[13.5px]">
-                        <span className="font-mono flex-1" dir="ltr">{tool.name}</span>
-                        <Switch checked={tool.enabled} onChange={() => toggleTool(s.id, tool.name)} label={tool.name} />
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-2 mt-3">
-                    <span className="text-[12.5px] text-[var(--muted)]">{t('settings.mcpUnavailable')}</span>
-                    <Btn size="sm" variant="ghost" className="ms-auto" disabled style={{ color: 'var(--danger)' }}>{t('common.remove')}</Btn>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 /* ------------------------------- page ------------------------------- */
 export default function Settings({ tab }: { tab: string }) {
   const { t } = useI18n();
@@ -1257,7 +1203,7 @@ export default function Settings({ tab }: { tab: string }) {
             {current === 'providers' ? <ProvidersTab /> : null}
             {current === 'project' ? <ProjectTab /> : null}
             {current === 'skills' ? <SkillsTab /> : null}
-            {current === 'mcp' ? <McpTab /> : null}
+            {current === 'mcp' ? <McpSettings /> : null}
             {current === 'keyboard' ? <KeyboardTab /> : null}
           </>
         )}

@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import App from './app/App';
 import { applyLayerTokens } from './lib/layers';
 import { hydrateStore, startPersistence } from './lib/persist';
+import { hydrateSkills } from './lib/skills';
+import { useStore } from './store';
 import { loadRememberedGithubToken } from './lib/githubAuth';
 import './styles/index.css';
 
@@ -18,6 +20,13 @@ async function boot(): Promise<void> {
   // The saved profile is applied before the first render so a reload shows the
   // same chats and files instead of an empty workspace.
   await hydrateStore();
+  // Installed skills come from IndexedDB (migrating the old localStorage list).
+  try {
+    const skills = await hydrateSkills();
+    if (skills.length) useStore.getState().setSkills(skills);
+  } catch {
+    // No IndexedDB: the built-in list already shown stays.
+  }
   // A token the user asked to remember is restored before the UI asks for it.
   await loadRememberedGithubToken();
   startPersistence();

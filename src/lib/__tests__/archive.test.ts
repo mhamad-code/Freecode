@@ -48,6 +48,36 @@ describe('.freecode archive', () => {
     expect(archiveName(new Date('2026-11-22T10:00:00Z'))).toBe('freecode-2026-11-22.freecode');
   });
 
+  it('carries installed skills and drops malformed ones', () => {
+    const skill = {
+      id: 'review',
+      name: 'review',
+      description: 'Use when reviewing',
+      enabled: true,
+      scope: 'global' as const,
+      used: 2,
+      body: '# Review',
+    };
+    const bytes = buildArchive({
+      activeSessionId: 's1',
+      sessions: [session],
+      checkpoints: [],
+      skills: [skill, { name: 'broken' } as never],
+      files: {},
+    });
+    const archive = readArchive(bytes);
+    expect(archive.manifest.skills).toEqual([skill]);
+  });
+
+  it('accepts an archive from a build without skills', () => {
+    const bytes = zipSync({
+      'manifest.json': strToU8(
+        JSON.stringify({ format: 'freecode', version: 1, activeSessionId: 's1', sessions: [], checkpoints: [] }),
+      ),
+    });
+    expect(readArchive(bytes).manifest.skills).toBeUndefined();
+  });
+
   it('drops archive paths that would escape the project', () => {
     const bytes = buildArchive({
       activeSessionId: 's1',

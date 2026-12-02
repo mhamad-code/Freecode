@@ -7,9 +7,10 @@ import {
   type Checkpoint,
 } from './checkpoints';
 import { useStore, type Settings } from '../store';
+import { PROFILE_ID } from './profile';
 
 /** The device-local profile: one browser, one project list, one history. */
-export const PROFILE_ID = 'local';
+export { PROFILE_ID };
 export const SNAPSHOT_VERSION = 1;
 const META_STORE = 'meta';
 const META_KEY = 'profile';
@@ -150,6 +151,7 @@ export interface SnapshotPayload {
   binaryFiles?: Record<string, { size: number; type: string; data: string }>;
   checkpoints?: Checkpoint[];
   settings?: Partial<Settings>;
+  skills?: import('./types').Skill[];
   gitRepo?: GitRepo;
   gitIndex?: Record<string, string | null>;
   gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
@@ -167,6 +169,7 @@ export function applySnapshot(payload: SnapshotPayload): void {
     fileContents: payload.fileContents,
     binaryFiles: payload.binaryFiles,
     settings: payload.settings,
+    skills: payload.skills,
     gitRepo: payload.gitRepo,
     gitIndex: payload.gitIndex,
     gitHunkState: payload.gitHunkState,
