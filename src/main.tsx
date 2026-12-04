@@ -36,6 +36,11 @@ async function boot(): Promise<void> {
   syncNotificationChrome(notifications.filter((n) => !n.read).length);
   startPersistence();
   syncThemeColor();
+  // Catalogs of the keyless providers load on their own, so a fresh profile
+  // shows real models instead of "0 models" until a button is pressed.
+  void import('./lib/freeCatalog')
+    .then((mod) => mod.refreshFreeCatalogs())
+    .catch(() => undefined);
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

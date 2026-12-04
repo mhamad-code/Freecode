@@ -7,6 +7,8 @@ export interface Preset {
   protocol: Protocol;
   keyLabel: string;
   note?: string;
+  /** The provider's own key page. Opened in a new tab so the app keeps its state. */
+  consoleUrl?: string;
 }
 
 export const PRESETS: Preset[] = [
@@ -16,6 +18,7 @@ export const PRESETS: Preset[] = [
     baseUrl: 'https://openrouter.ai/api/v1',
     protocol: 'openai-compatible',
     keyLabel: 'OpenRouter API key',
+    consoleUrl: 'https://openrouter.ai/keys',
   },
   {
     id: 'gemini',
@@ -23,6 +26,7 @@ export const PRESETS: Preset[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     protocol: 'openai-compatible',
     keyLabel: 'Gemini API key',
+    consoleUrl: 'https://aistudio.google.com/apikey',
   },
   {
     id: 'anthropic',
@@ -31,6 +35,7 @@ export const PRESETS: Preset[] = [
     protocol: 'anthropic',
     keyLabel: 'Anthropic API key',
     note: 'The key is stored only on this device.',
+    consoleUrl: 'https://console.anthropic.com/settings/keys',
   },
   {
     id: 'openai',
@@ -38,6 +43,7 @@ export const PRESETS: Preset[] = [
     baseUrl: 'https://api.openai.com/v1',
     protocol: 'openai-compatible',
     keyLabel: 'OpenAI API key',
+    consoleUrl: 'https://platform.openai.com/api-keys',
   },
   {
     id: 'deepseek',
@@ -52,6 +58,7 @@ export const PRESETS: Preset[] = [
     baseUrl: 'https://api.groq.com/openai/v1',
     protocol: 'openai-compatible',
     keyLabel: 'Groq API key',
+    consoleUrl: 'https://console.groq.com/keys',
   },
   {
     id: 'mistral',

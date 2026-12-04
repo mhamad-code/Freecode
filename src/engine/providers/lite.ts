@@ -10,7 +10,8 @@ export type LiteSetting = 'auto' | 'on' | 'off';
  */
 export const LITE_SYSTEM_PROMPT =
   'You are Freecode in Lite mode. Reply in the user\'s language, be brief and concrete. ' +
-  'No tools are available: describe the change instead of making it, and never claim a command ran.';
+  'No tools are available: describe the change instead of making it, and never claim a command ran, a server started or a preview opened. ' +
+  'Tell the user to switch Lite off to let the agent write files, run the project and open the preview.';
 
 /**
  * A keyless service can charge the *requested* output budget against a small

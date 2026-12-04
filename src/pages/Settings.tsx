@@ -660,6 +660,12 @@ function SkillsTab() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
+  /** Built-in skills carry an English description; show the localized one. */
+  const skillText = (skill: { name: string; description: string }): string => {
+    const key = `skill.${skill.name}.desc`;
+    const value = t(key);
+    return value === key ? skill.description : value;
+  };
   const shown = skills
     .filter((s) => s.name.includes(query.toLowerCase()) || s.description.toLowerCase().includes(query.toLowerCase()))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
@@ -774,7 +780,7 @@ function SkillsTab() {
                     {s.source === 'github' ? <Badge tone="neutral">{t('settings.skillFromGithub')}</Badge> : null}
                   </div>
                   <p className="text-[var(--fs-small)] text-[var(--muted)] mt-0.5 leading-snug" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                    {s.description}
+                    {skillText(s)}
                   </p>
                 </div>
                 <Switch checked={s.enabled} onChange={() => toggle(s.id)} label={s.name} />
@@ -822,7 +828,7 @@ function SkillsTab() {
             <div key={s.id} className="py-3 flex items-start gap-3">
               <div className="flex-1 min-w-0">
                 <div className="font-mono text-[15px] font-semibold" dir="ltr">{s.name}</div>
-                <p className="text-[13.5px] text-[var(--muted)] mt-0.5">{s.description}</p>
+                <p className="text-[13.5px] text-[var(--muted)] mt-0.5">{skillText(s)}</p>
               </div>
               <Btn size="sm" variant="primary" onClick={() => { install({ ...s, enabled: true, scope: 'project' }); toast(t('settings.skillInstalled', { name: s.name })); }}>
                 {t('settings.add')}

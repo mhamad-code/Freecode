@@ -14,6 +14,8 @@ import {
 } from '../engine/providers/lite';
 import type { ChatMessage, Delta } from '../engine/providers/types';
 import { peekRuntime } from '../runtime/webcontainer';
+import { mountWorkspace, reloadPreview } from '../runtime';
+import { killProcess, processList, splitCommand, startProcess } from '../runtime/processes';
 import type { AgentSnapshot } from './types';
 import { decode } from '../storage/projectFs';
 import { mountProjectFiles, projectFsFor, readProjectFile } from './projectBridge';
@@ -139,28 +141,6 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
     return files;
   };
 
-/** Splits a command line on whitespace, honouring simple quotes. */
-function splitCommand(input: string): string[] {
-  const out: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  for (const char of input.trim()) {
-    if (quote) {
-      if (char === quote) quote = null;
-      else current += char;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (/\s/.test(char)) {
-      if (current) out.push(current);
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  if (current) out.push(current);
-  return out;
-}
-
 const RUNNABLE = new Set(['node', 'npm', 'npx']);
 
   const tools: AgentTool[] = [
@@ -278,10 +258,13 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
     {
       name: 'run_command',
       description:
-        'Run a command in the browser runtime. Only node, npm and npx are available; no shell pipes or &&.',
+        'Run a command in the browser runtime. Only node, npm and npx are available; no shell pipes or &&. Set background: true for a dev server: it keeps running, returns its port and first output after server-ready or 5 seconds, and its logs stay readable with shell_status.',
       parameters: {
         type: 'object',
-        properties: { command: { type: 'string' } },
+        properties: {
+          command: { type: 'string' },
+          background: { type: 'boolean' },
+        },
         required: ['command'],
       },
       risk: 'medium',
@@ -296,6 +279,19 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         if (!argv.length) throw new Error('A command is required.');
         if (!RUNNABLE.has(argv[0])) {
           throw new Error(`Only node, npm and npx can run here (got ${argv[0]}).`);
+        }
+        if (args.background === true) {
+          const started = await startProcess(argv[0], argv.slice(1), {
+            label: argv.join(' '),
+            readyTimeoutMs: 5000,
+          });
+          const logs = started.process.logs.slice(-40).join('\n');
+          const where = started.process.url
+            ? `Listening on ${started.process.url} (port ${started.process.port}). Open it with preview_open.`
+            : started.process.status === 'exited'
+              ? `The process exited with code ${started.process.exitCode ?? '?'}. Read the output and fix it.`
+              : 'Still starting: no port announced yet. Check again with shell_status before claiming it works.';
+          return `Running in the background as ${started.process.id} (${started.process.status}). ${where}${logs ? `\n${logs}` : ''}`;
         }
         const child = await container.spawn(argv[0], argv.slice(1));
         const chunks: string[] = [];
@@ -322,6 +318,75 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         if (ctx.signal?.aborted) throw new Error('The command was stopped.');
         const body = chunks.join('').trim();
         return `exit ${exit}${truncated ? ' (output truncated)' : ''}${body ? `\n${body}` : ''}`;
+      },
+    },
+    {
+      name: 'shell_status',
+      description:
+        'List the processes this session started (with port, state and the last lines of output) so you can check a server before claiming it works.',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+      },
+      risk: 'low',
+      run: async (args) => {
+        const id = typeof args.id === 'string' ? args.id : '';
+        const list = processList().filter((p) => !id || p.id === id);
+        if (!list.length) return 'No process is running in this session.';
+        return JSON.stringify(
+          list.map((p) => ({
+            id: p.id,
+            command: p.command,
+            status: p.status,
+            port: p.port,
+            url: p.url,
+            exitCode: p.exitCode,
+            output: p.logs.slice(-30).join('\n'),
+          })),
+        );
+      },
+    },
+    {
+      name: 'shell_kill',
+      description: 'Stop a background process started with run_command background: true.',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+      },
+      risk: 'medium',
+      run: async (args) => {
+        const id = typeof args.id === 'string' ? args.id : undefined;
+        const stopped = await killProcess(id);
+        if (!stopped) return 'No running process to stop.';
+        const tail = stopped.logs.slice(-6).join('\n');
+        return `Stopped ${stopped.id} (${stopped.command}).${tail ? `\n${tail}` : ''}`;
+      },
+    },
+    {
+      name: 'preview_open',
+      description:
+        'Open the live preview tab for the project, starting the running dev server URL or the built-in static server. Call it after starting or changing a project.',
+      parameters: { type: 'object', properties: {} },
+      risk: 'low',
+      run: async () => {
+        const files = await readAll();
+        const runtime = await import('../runtime');
+        await runtime.ensureRuntime(files);
+        await mountWorkspace(files);
+        const url = await runtime.openPreviewForProject(files);
+        const { useStore } = await import('../store');
+        useStore.getState().openTool('preview');
+        return `Preview opened at ${url} in the preview tab.`;
+      },
+    },
+    {
+      name: 'preview_reload',
+      description: 'Reload the preview iframe after a change.',
+      parameters: { type: 'object', properties: {} },
+      risk: 'low',
+      run: async () => {
+        reloadPreview();
+        return 'Preview reloaded.';
       },
     },
     {

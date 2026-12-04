@@ -119,7 +119,7 @@ export default function Connect({ onDone }: { onDone: (id?: string) => void }) {
           className="mb-4 inline-flex items-center gap-1 text-[13.5px] text-[#6b6b6b] hover:text-[#111]"
         >
           <ChevronLeft size={15} />
-          Back to integrations
+          {t('connect.back')}
         </button>
 
         <div
@@ -221,7 +221,7 @@ export default function Connect({ onDone }: { onDone: (id?: string) => void }) {
                     {fields.map((field) => (
                       <div key={field.key}>
                         <label htmlFor={field.key} className="text-[14.5px] font-semibold" style={{ color: '#5d5d62' }}>
-                          {field.label} {!field.value ? <span style={{ color: '#d33' }}>*</span> : null}
+                          {field.labelKey ? t(field.labelKey) : field.label} {!field.value ? <span style={{ color: '#d33' }}>*</span> : null}
                         </label>
                         {field.helper ? <p className="text-[12.5px] leading-relaxed mt-1" style={{ color: '#7a7a7a' }}>{field.helper}</p> : null}
                         <input

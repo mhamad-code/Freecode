@@ -2,6 +2,14 @@
 
 Everything below is what this build actually does and what remains unverified. Do not treat the list as a roadmap promise.
 
+## S-A — free providers, add your key, run & preview (this build)
+
+- **No built-in free provider can serve a turn without a key in a browser.** Kilo answers `200` to `GET /models` and `204` to `OPTIONS /chat/completions` with **no** `Access-Control-Allow-Origin` on either, so the app labels it *Not supported in the browser* with the transcript as evidence and hides its Test button. LLM7's catalog is public but chat returns `401 Missing API key.`, so it is an ordinary bearer provider with a `Get a key` link. OVH is unchanged (rate limited, keyless). Nothing in the app can work around a missing CORS header.
+- **The A3 run/preview loop was not watched through the agent.** The tools (`run_command (background)`, `shell_status`, `shell_kill`, `preview_open`, `preview_reload`), the Run/Stop button, the port badge and the scaling frame are in place, `projectCommand`/`splitCommand`/`startProcess` are unit-tested, but WebContainer does not boot from this workspace's proxy origin, so no real dev server was started from a model turn here.
+- **Playwright needs fontconfig on this runner.** With the browser's shared libraries alone every glyph has zero advance width: the DOM is right, the screenshot is blank, `innerText` is empty and every text assertion times out. Set `FONTCONFIG_FILE` (and `LD_LIBRARY_PATH`) to the unpacked Ubuntu packages; with them, 9 of the 12 E2E tests pass. The three failures are `tests/e2e/f8b.spec.ts`: a `Preview` label the app calls `Live preview`, an empty request-log string the card only prints while recording is on, and MCP tools missing from the tool list after a reload although the server connects — the last one is a real gap.
+- **Probing costs quota.** `resolveWorkingModel` tries a model that already answered before any untested one, but when nothing has been tested it still probes up to three models; on a keyless free service that spends the shared budget.
+- **The privacy note appears once per profile** (`fc.freeConsent`) and only for models on a shared built-in free service, not for local or own-key endpoints.
+
 ## F1 — free providers: Lite mode + stability (this build)
 
 Verified in this workspace:

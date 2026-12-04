@@ -30,9 +30,38 @@ function entries(json: unknown): Rec[] {
 }
 
 function strList(value: unknown): string[] | undefined {
+  // Some catalogs JSON-encode the list again (`'["openai"]'`).
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text.startsWith('[')) {
+      try {
+        return strList(JSON.parse(text));
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
   if (!Array.isArray(value)) return undefined;
   const list = value.filter((x): x is string => typeof x === 'string');
   return list.length ? list : undefined;
+}
+
+/** `context_window` is a number in most catalogs and `{tokens}` in some. */
+function contextTokens(value: unknown): number | undefined {
+  const direct = num(value);
+  if (direct) return direct;
+  const rec = asRecord(value);
+  return num(rec?.tokens) ?? num(rec?.context) ?? num(rec?.max_tokens);
+}
+
+/** Modalities can be a list, or `{input: [...], output: [...]}`. */
+function modalityList(value: unknown): string[] | undefined {
+  const direct = strList(value);
+  if (direct) return direct;
+  const rec = asRecord(value);
+  if (!rec) return undefined;
+  return strList(rec.input) ?? strList(rec.output) ?? strList(rec.output_modalities);
 }
 
 function baseModel(id: string, label?: string): ModelInfo {
@@ -52,16 +81,44 @@ function baseModel(id: string, label?: string): ModelInfo {
 function applyKindMetadata(model: ModelInfo, raw: Rec): ModelInfo {
   const architecture = asRecord(raw.architecture);
   const modalities =
-    strList(raw.modalities) ??
+    modalityList(raw.modalities) ??
+    modalityList(raw.architecture) ??
     strList(raw.output_modalities) ??
     strList(architecture?.output_modalities) ??
-    strList(architecture?.modality);
+    strList(architecture?.modality) ??
+    strList(raw.schema_endpoints);
   const modelType = str(raw.type) ?? str(raw.model_type);
   const archText = str(architecture?.modality) ?? str(raw.architecture);
   if (modalities) model.modalities = modalities;
   if (modelType) model.modelType = modelType;
   if (archText) model.modelType = model.modelType ?? archText;
+  // Only the OpenAI chat surface makes a catalog entry usable here.
+  const endpoints = strList(raw.schema_endpoints);
+  if (endpoints && !endpoints.includes('openai')) model.modelType = model.modelType ?? endpoints[0];
   model.kind = classifyModel(model);
+  // An input that takes images is a vision model.
+  const inputModalities = modalityList(asRecord(raw.modalities)?.input) ?? modalityList(architecture?.input_modalities);
+  if (inputModalities?.some((m) => /image/i.test(m))) {
+    model.vision = true;
+    model.provenance.vision = 'provider';
+  }
+  return model;
+}
+
+/** A catalog boolean that promises tool calls. */
+function applyToolFlags(model: ModelInfo, raw: Rec): ModelInfo {
+  if (raw.tools_calling === true || raw.tool_calling === true || raw.supports_tools === true) {
+    model.tools = true;
+    model.provenance.tools = 'provider';
+  }
+  if (supports(raw.supported_parameters, 'tools')) {
+    model.tools = true;
+    model.provenance.tools = 'provider';
+  }
+  if (raw.reasoning === true || supports(raw.supported_parameters, 'reasoning')) {
+    model.reasoning = true;
+    model.provenance.reasoning = 'provider';
+  }
   return model;
 }
 
@@ -85,9 +142,9 @@ export function parseOpenAICatalog(json: unknown): ModelInfo[] {
       const id = str(m.id);
       if (!id) return null;
       const model = baseModel(id, str(m.name));
-      const ctx = num(m.context_length) ?? num(m.context_window);
+      const ctx = contextTokens(m.context_length) ?? contextTokens(m.context_window);
       if (ctx) model.contextWindow = ctx;
-      return applyPricing(applyKindMetadata(model, m), m);
+      return applyToolFlags(applyPricing(applyKindMetadata(model, m), m), m);
     })
     .filter((m): m is ModelInfo => m !== null);
 }
@@ -140,15 +197,11 @@ export function parseKiloCatalog(json: unknown): ModelInfo[] {
       const id = str(m.id);
       if (!id) return null;
       const model = baseModel(id, str(m.name));
-      const ctx = num(m.context_length) ?? num(m.context_window);
+      const ctx = contextTokens(m.context_length) ?? contextTokens(m.context_window);
       if (ctx) model.contextWindow = ctx;
       const free = /:free\b/.test(id) || /(^|[/-])free($|[/-])/i.test(id) || id === 'kilo-auto/free';
       if (free) model.free = true;
-      if (supports(m.supported_parameters, 'tools')) {
-        model.tools = true;
-        model.provenance.tools = 'provider';
-      }
-      return applyPricing(applyKindMetadata(model, m), m);
+      return applyToolFlags(applyPricing(applyKindMetadata(model, m), m), m);
     })
     .filter((m): m is ModelInfo => m !== null);
 }

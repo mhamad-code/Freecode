@@ -46,10 +46,13 @@ export function classifyStatusKind(status: number): DiagnosticKind {
 }
 
 /**
- * Distinguishes the real cause behind "Failed to fetch":
- * - a plain CORS fetch fails, then `mode: "no-cors"` succeeds → the service is
- *   reachable and only browser CORS blocks it;
- * - both fail → DNS/network/VPN failure.
+ * Explains a failed request as far as the browser allows.
+ *
+ * `no-cors` is never used: under COEP it fails with
+ * ERR_BLOCKED_BY_RESPONSE.NotSameOrigin whatever the server does, so it cannot
+ * tell CORS apart from a real network failure. The browser deliberately hides
+ * that difference, so a transport failure stays "network" unless the provider
+ * is already known to be CORS-blocked (see `corsEvidence`).
  */
 export async function diagnoseEndpoint(
   url: string,
@@ -76,12 +79,12 @@ export async function diagnoseEndpoint(
     if (/abort/i.test(message)) {
       return { kind: 'timeout', at, url, detail: message };
     }
-    try {
-      await fetchImpl(url, { method: 'GET', mode: 'no-cors', cache: 'no-store' });
-      return { kind: 'cors', at, url, detail: message };
-    } catch {
-      return { kind: 'network', at, url, detail: message };
-    }
+    return {
+      kind: 'network',
+      at,
+      url,
+      detail: `${message} — the browser hides whether this is a missing CORS header or a network failure`,
+    };
   }
 }
 

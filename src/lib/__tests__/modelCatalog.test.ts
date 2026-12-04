@@ -80,13 +80,18 @@ describe('free pricing', () => {
 describe('model catalog', () => {
   it('shows chat models with a declared price and hides the rest by default', () => {
     const list = [
-      provider('free', [
-        freeChat('agent'),
-        model('chat-no-tools', { free: true, tools: false }),
-        model('unverified-chat', { tools: true }),
-        model('whisper-large-v3', { free: true }),
-        model('text-embedding-3', { free: true }),
-      ]),
+      // A provider that asks for a key: an unverified price is a reason to hide.
+      provider(
+        'paid',
+        [
+          freeChat('agent'),
+          model('chat-no-tools', { free: true, tools: false }),
+          model('unverified-chat', { tools: true }),
+          model('whisper-large-v3', { free: true }),
+          model('text-embedding-3', { free: true }),
+        ],
+        { auth: { type: 'bearer' } },
+      ),
     ];
     const visible = flattenCatalog(buildCatalog(list));
     expect(visible.map((m) => m.id).sort()).toEqual(['agent', 'chat-no-tools']);
@@ -109,12 +114,17 @@ describe('model catalog', () => {
     expect(all.map((m) => m.id)).toEqual(['reply-only']);
   });
 
-  it('does not call a keyless provider free without catalog proof', () => {
+  it('offers a keyless model without calling it free', () => {
+    // A keyless provider serves these models without a key, so a price in its
+    // catalog must not hide them — but it still is not proof they are free.
     const list = [provider('keyless', [model('mystery', { tools: true })])];
-    expect(flattenCatalog(buildCatalog(list))).toEqual([]);
-    expect(buildCatalog(list)[0].hidden).toBe(1);
+    const visible = flattenCatalog(buildCatalog(list));
+    expect(visible.map((m) => m.id)).toEqual(['mystery']);
+    expect(visible[0].price).toBe('unverified');
+    expect(visible[0].free).toBe(false);
+    expect(buildCatalog(list)[0].hidden).toBe(0);
     expect(isVisibleByDefault(model('mystery', { tools: true }))).toBe(false);
-    expect(flattenCatalog(buildCatalog(list, true))[0].price).toBe('unverified');
+    expect(isVisibleByDefault(model('mystery', { tools: true }), true)).toBe(true);
   });
 
   it('skips disabled and CORS-blocked providers', () => {

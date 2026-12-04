@@ -9,6 +9,8 @@ export interface CatalogModel {
   providerId: string;
   providerLabel: string;
   keyless: boolean;
+  /** A shared third-party free service: prompts leave the device to it. */
+  shared: boolean;
   kind: ModelKind;
   price: PriceTier;
   /** Catalog-declared free. Unknown pricing is not free. */
@@ -50,10 +52,17 @@ export function priceTier(model: ModelInfo): PriceTier {
   return 'unverified';
 }
 
-/** True when this model may be offered to the user without "Show all". */
-export function isVisibleByDefault(model: ModelInfo): boolean {
+/**
+ * True when this model may be offered to the user without "Show all".
+ *
+ * A keyless provider hands these models out without a key, so its catalog
+ * prices describe a paid tier, not a reason to hide them. Hiding a working
+ * keyless model behind "Show all" is what made a full catalog look empty.
+ */
+export function isVisibleByDefault(model: ModelInfo, keyless = false): boolean {
   if (modelKind(model) !== 'chat') return false;
   if (model.health === 'needs-key' || model.health === 'failed') return false;
+  if (keyless) return true;
   return priceTier(model) !== 'unverified';
 }
 
@@ -70,7 +79,7 @@ export function buildCatalog(providers: ProviderConfig[], showAll = false): Cata
       const price = priceTier(model);
       // A model that failed or needs a key stays out of the default list even with "Show all".
       if (model.health === 'needs-key' || model.health === 'failed') continue;
-      if (!showAll && !isVisibleByDefault(model)) {
+      if (!showAll && !isVisibleByDefault(model, keyless)) {
         hidden += 1;
         continue;
       }
@@ -80,6 +89,7 @@ export function buildCatalog(providers: ProviderConfig[], showAll = false): Cata
         providerId: provider.id,
         providerLabel: provider.label,
         keyless,
+        shared: provider.kind === 'builtin-free',
         kind,
         price,
         free: price === 'free',
@@ -144,6 +154,55 @@ export function probeOrder(models: CatalogModel[]): CatalogModel[] {
       if (tools) return tools;
       return (b.contextWindow ?? 0) - (a.contextWindow ?? 0);
     });
+}
+
+export interface ProviderFunnel {
+  /** Models the live catalog returned. */
+  fetched: number;
+  /** After removing non-chat models (audio, embeddings, images…). */
+  chat: number;
+  /** After the free/usable check — what the picker can offer without "Show all". */
+  usable: number;
+  /** Models that passed a real probe. */
+  testedOk: number;
+  testedFailed: number;
+  noTools: number;
+  needsKey: number;
+  /** Why the number dropped, in funnel order; each entry has a count. */
+  reasons: { key: string; count: number }[];
+}
+
+/**
+ * Every count a provider card shows, so "Ready · 0 models" can never happen
+ * without a stated reason.
+ */
+export function providerFunnel(provider: ProviderConfig): ProviderFunnel {
+  const models = provider.models.filter((m) => !m.retired && !m.hidden);
+  const keyless = provider.auth.type === 'none';
+  const chatModels = models.filter((m) => modelKind(m) === 'chat');
+  const usable = chatModels.filter((m) => isVisibleByDefault(m, keyless));
+  const testedOk = models.filter((m) => m.health === 'ok').length;
+  const testedFailed = models.filter((m) => m.health === 'failed').length;
+  const noTools = models.filter((m) => m.health === 'no-tools').length;
+  const needsKey = models.filter((m) => m.health === 'needs-key').length;
+  const reasons: { key: string; count: number }[] = [];
+  const nonChat = models.length - chatModels.length;
+  if (nonChat > 0) reasons.push({ key: 'funnel.nonChat', count: nonChat });
+  const hiddenByPrice = chatModels.length - usable.length;
+  if (hiddenByPrice > 0) reasons.push({ key: 'funnel.hidden', count: hiddenByPrice });
+  if (needsKey > 0) reasons.push({ key: 'funnel.needsKey', count: needsKey });
+  if (testedFailed > 0) reasons.push({ key: 'funnel.failed', count: testedFailed });
+  if (models.length === 0) reasons.push({ key: 'funnel.empty', count: 0 });
+  return {
+    fetched: models.length,
+    chat: chatModels.length,
+    usable: usable.length,
+    testedOk,
+    testedFailed,
+    noTools,
+    needsKey,
+    reasons,
+  };
 }
 
 export function findModel(

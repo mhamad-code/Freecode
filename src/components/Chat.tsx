@@ -25,6 +25,7 @@ import type { AssistantTurn, Group, Message, Permission, ToolKind } from '../lib
 import { useI18n } from '../lib/i18n';
 import { diffContents, getCheckpoint } from '../lib/checkpoints';
 import { Badge, Btn, Dialog, Logo, Tip, fmtDur, useNow } from './ui';
+import ProviderOnboarding from './ProviderOnboarding';
 
 /* ------------------------------ markdown ------------------------------ */
 const inline = (text: string): ReactNode[] => {
@@ -456,11 +457,12 @@ function ErrorBlock({ turn }: { turn: AssistantTurn }) {
           {turn.error.details}
         </pre>
       ) : null}
+      {noModel ? <ProviderOnboarding compact /> : null}
       <div className="flex flex-wrap gap-2 mt-3">
         {noModel ? (
           <>
-            <Btn size="sm" variant="primary" onClick={() => navigate('/settings/providers')}>
-              {t('model.addKey')}
+            <Btn size="sm" variant="outline" onClick={() => navigate('/settings/providers')}>
+              {t('model.manageProviders')}
             </Btn>
             <Btn size="sm" variant="outline" onClick={retry}>
               {t('common.retry')}
@@ -688,8 +690,9 @@ export function ChatEmpty() {
       <div className="opacity-70 mb-4">
         <Logo size={48} />
       </div>
-      <h2 className="text-[22px] font-bold tracking-[-.01em]">{t('chat.whatBuild')}</h2>
+      <h1 className="text-[22px] font-bold tracking-[-.01em]">{t('chat.whatBuild')}</h1>
       <p className="text-[14.5px] text-[var(--muted)] mt-1.5 max-w-[300px]">{t('chat.emptySub')}</p>
+      <ProviderOnboarding />
       <div className="grid grid-cols-2 gap-2 mt-6 w-full max-w-[420px]">
         {cards.map((c) => (
           <button
@@ -709,6 +712,7 @@ export function ChatEmpty() {
 export function MessageList() {
   const { t } = useI18n();
   const messages = useStore((s) => s.sessions.find((x) => x.id === s.activeSessionId)?.messages ?? []);
+  const title = useStore((s) => s.sessions.find((x) => x.id === s.activeSessionId)?.title ?? '');
   const running = useStore((s) => s.sessions.find((x) => x.id === s.activeSessionId)?.status === 'running');
   const compaction = useStore(
     (s) => s.sessions.find((x) => x.id === s.activeSessionId)?.compaction,
@@ -748,6 +752,7 @@ export function MessageList() {
           <ChatEmpty />
         ) : (
           <div className="max-w-[760px] mx-auto">
+            <h1 className="sr-only">{title || t('chat.whatBuild')}</h1>
             {messages.map((m) =>
               m.kind === 'user' ? (
                 <UserMessage key={m.id} msg={m} />

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ChevronDown, ClipboardCheck, Copy, KeyRound, Plus, RefreshCw, Trash2, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ChevronDown, ClipboardCheck, Copy, FlaskConical, KeyRound, Plus, RefreshCw, Trash2, Zap } from 'lucide-react';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
 import { Badge, Btn, Dialog, Input, PageTitle, SectionTitle, SettingCard, Switch, useNow } from '../components/ui';
@@ -16,9 +16,11 @@ import {
   removeProviderKey,
   saveProviders,
 } from '../lib/providersStore';
-import { testProviderConnection, type ProviderTestResult } from '../lib/modelProbe';
+import { probeModel, recordHealth, testProviderConnection, type ProviderTestResult } from '../lib/modelProbe';
+import { providerFunnel, probeOrder, buildCatalog, flattenCatalog } from '../lib/modelCatalog';
 import { catalogUrl, diagnosticsReport, type Diagnostic } from '../lib/providerDiagnostics';
 import { estimateRemaining } from '../lib/requestCounter';
+import { refreshFreeCatalogs } from '../lib/freeCatalog';
 import { VaultSaveError } from '../storage/vaultDiagnostics';
 import type { LiteSetting } from '../engine/providers/lite';
 import { getLiteSetting, setLiteSetting } from '../lib/liteMode';
@@ -36,6 +38,15 @@ export default function ProvidersTab() {
   const [keyValue, setKeyValue] = useState('');
   const [diagnostics, setDiagnostics] = useState<Record<string, Diagnostic | undefined>>({});
   const [lite, setLite] = useState<LiteSetting>(() => getLiteSetting());
+  const [testing, setTesting] = useState<{ id: string; done: number; total: number } | null>(null);
+
+  // Opening the page finishes any missing keyless catalog instead of showing
+  // a bare zero.
+  useEffect(() => {
+    void refreshFreeCatalogs()
+      .then(() => setConfigs(loadProviders()))
+      .catch(() => undefined);
+  }, []);
 
   const persist = (next: ProviderConfig[]) => {
     setConfigs(next);
@@ -102,6 +113,44 @@ export default function ProvidersTab() {
       return { state: 'failed', models: 0, error: message };
     } finally {
       setBusy(null);
+    }
+  };
+
+  /** Sequential probe of this provider's own chat models, one at a time. */
+  const testModels = async (config: ProviderConfig) => {
+    const models = probeOrder(
+      flattenCatalog(
+        buildCatalog([{ ...config, enabled: true, corsStatus: 'ok' }], true),
+      ).filter((m) => m.providerId === config.id),
+    ).slice(0, 6);
+    if (!models.length) {
+      toast(t('providers.noModelsToTest'));
+      return;
+    }
+    setTesting({ id: config.id, done: 0, total: models.length });
+    let list = loadProviders();
+    let ok = 0;
+    try {
+      for (let i = 0; i < models.length; i += 1) {
+        setTesting({ id: config.id, done: i, total: models.length });
+        const outcome = await probeModel(config.id, models[i].id, { list });
+        list = recordHealth(list, config.id, models[i].id, outcome);
+        saveProviders(list);
+        setConfigs(list);
+        if (outcome.status === 'ok') {
+          ok += 1;
+          break;
+        }
+      }
+      setTesting({ id: config.id, done: models.length, total: models.length });
+      if (ok) {
+        const tested = list.find((p) => p.id === config.id)?.models.find((m) => m.health === 'ok');
+        toast(t('providers.testModelsOk', { model: tested?.id ?? '' }));
+      } else {
+        toast(t('providers.testModelsNone'));
+      }
+    } finally {
+      setTesting(null);
     }
   };
 
@@ -173,9 +222,21 @@ export default function ProvidersTab() {
     const badge =
       cooling
         ? { tone: 'warning' as const, label: t('providers.cooldown', { s: String(cooldownLeft) }) }
-        : config.lastDiagnostic?.kind === 'auth'
-          ? { tone: 'danger' as const, label: t('providers.needsKey') }
-          : { tone: status === 'ready' ? ('accent' as const) : status === 'disabled' ? ('neutral' as const) : ('danger' as const), label: t(`providers.${status}`) };
+        : status === 'unsupported'
+          ? { tone: 'warning' as const, label: t('providers.unsupported') }
+          : config.lastDiagnostic?.kind === 'auth'
+            ? { tone: 'danger' as const, label: t('providers.needsKey') }
+            : {
+                tone:
+                  status === 'ready'
+                    ? ('accent' as const)
+                    : status === 'disabled' || status === 'untested'
+                      ? ('neutral' as const)
+                      : ('danger' as const),
+                label: t(`providers.${status}`),
+              };
+    const funnel = providerFunnel(config);
+    const testState = testing?.id === config.id ? testing : null;
     return (
       <div key={config.id} className="card p-3.5">
         <div className="flex items-center gap-2.5 flex-wrap">
@@ -190,16 +251,60 @@ export default function ProvidersTab() {
               ) : null}
               <Badge tone={badge.tone}>{badge.label}</Badge>
             </div>
-            <div className="text-[12.5px] text-[var(--muted)] mt-0.5">
-              {t('providers.models', { n: String(config.models.length) })}
+            <div className="text-[12.5px] text-[var(--muted)] mt-0.5" dir="auto">
+              {funnel.fetched
+                ? t('providers.funnel', {
+                    fetched: String(funnel.fetched),
+                    chat: String(funnel.chat),
+                    usable: String(funnel.usable),
+                    tested: String(funnel.testedOk),
+                  })
+                : t('providers.models', { n: '0' })}
               {config.keys.length ? ` · ${config.keys.length} ${t('providers.keys')}` : ''}
               {remaining !== undefined ? ` · ${t('providers.requestsLeft', { n: String(remaining) })}` : ''}
             </div>
+            {funnel.reasons.length && funnel.reasons[0].count > 0 ? (
+              <div className="text-[12px] text-[var(--faint)] mt-0.5" dir="auto">
+                {funnel.reasons
+                  .filter((r) => r.count > 0)
+                  .map((r) => t(r.key, { n: String(r.count) }))
+                  .join(' · ')}
+              </div>
+            ) : null}
+            {config.signupUrl ? (
+              <a
+                href={config.signupUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block text-[12.5px] mt-1 text-[var(--accent)] hover:underline"
+              >
+                {t('providers.getKey')}
+              </a>
+            ) : null}
+            {config.corsStatus === 'blocked' && config.corsEvidence ? (
+              <div className="text-[12px] mt-1" style={{ color: 'var(--warning, var(--muted))' }}>
+                {t('providers.unsupportedWhy')}{' '}
+                <span dir="ltr" className="font-mono text-[11px]">{config.corsEvidence}</span>
+              </div>
+            ) : null}
           </div>
-          <Btn size="sm" variant="outline" onClick={() => void test(config.id)} disabled={busy === config.id || cooling}>
+          <Btn size="sm" variant="outline" onClick={() => void test(config.id)} disabled={busy === config.id || cooling || status === 'unsupported'}>
             <RefreshCw size={14} className={busy === config.id ? 'animate-spin' : undefined} />
             {cooling ? t('providers.cooldown', { s: String(cooldownLeft) }) : t('providers.test')}
           </Btn>
+          {status !== 'unsupported' ? (
+            <Btn
+              size="sm"
+              variant="outline"
+              onClick={() => void testModels(config)}
+              disabled={Boolean(testing) || cooling}
+            >
+              <FlaskConical size={14} className={testState ? 'animate-pulse' : undefined} />
+              {testState
+                ? t('providers.testing', { done: String(testState.done), total: String(testState.total) })
+                : t('providers.testModels')}
+            </Btn>
+          ) : null}
           <button
             type="button"
             onClick={() => void copyDiagnostics(config)}

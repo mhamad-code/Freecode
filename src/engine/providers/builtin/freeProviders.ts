@@ -7,13 +7,44 @@ import type { ProviderConfig } from '../types';
 export function builtinFreeProviders(): ProviderConfig[] {
   return [
     {
+      id: 'llm7',
+      label: 'LLM7',
+      kind: 'builtin-free',
+      protocol: 'openai-compatible',
+      baseUrl: 'https://api.llm7.io/v1',
+      // Checked 2026-12-03: the catalog is public but every chat call answers
+      // 401 "Missing API key." — the anonymous tier is gone, so this needs a
+      // key. It stays enabled so the catalog and its keys are one click away.
+      enabled: true,
+      order: 0,
+      auth: { type: 'bearer' },
+      keys: [{ id: '0', label: 'LLM7 API key', enabled: true }],
+      signupUrl: 'https://llm7.io',
+      headers: [],
+      catalog: { path: '/models', parser: 'openai', freeFilter: 'none' },
+      limits: { perMinute: 30, note: 'A key is required since December 2026.' },
+      quirks: {
+        supportsStreamUsage: true,
+        supportsParallelTools: false,
+        strictTemplates: false,
+      },
+      corsStatus: 'unknown',
+      models: [],
+    },
+    {
+      // Checked 2026-12-03 from a real Chromium page: the gateway answers 200
+      // with no Access-Control-Allow-Origin header, and its preflight answers
+      // 204 without one too, so the browser blocks every call. Both hostnames
+      // are the same backend. A native app is not subject to CORS, which is why
+      // the owner's Android app works while this page cannot.
       id: 'kilo-free',
       label: 'Kilo Free',
       kind: 'builtin-free',
       protocol: 'openai-compatible',
-      baseUrl: 'https://api.kilo.ai/api/gateway',
-      enabled: true,
-      order: 0,
+      baseUrl: 'https://ai-gateway.kilo.ai/api/v1',
+      altBaseUrls: ['https://api.kilo.ai/api/gateway'],
+      enabled: false,
+      order: 1,
       auth: { type: 'none' },
       keys: [],
       headers: [],
@@ -24,28 +55,9 @@ export function builtinFreeProviders(): ProviderConfig[] {
         supportsParallelTools: true,
         strictTemplates: false,
       },
-      corsStatus: 'unknown',
-      models: [],
-    },
-    {
-      id: 'llm7',
-      label: 'LLM7',
-      kind: 'builtin-free',
-      protocol: 'openai-compatible',
-      baseUrl: 'https://api.llm7.io/v1',
-      enabled: false,
-      order: 1,
-      auth: { type: 'none' },
-      keys: [],
-      headers: [],
-      catalog: { path: '/models', parser: 'openai', freeFilter: 'none' },
-      limits: { perMinute: 30, note: 'Anonymous, about 30 requests/min.' },
-      quirks: {
-        supportsStreamUsage: true,
-        supportsParallelTools: false,
-        strictTemplates: false,
-      },
-      corsStatus: 'unknown',
+      corsStatus: 'blocked',
+      corsEvidence:
+        'GET /models → 200, no Access-Control-Allow-Origin. OPTIONS /chat/completions → 204, no Access-Control-Allow-Origin. Both api.kilo.ai and ai-gateway.kilo.ai.',
       models: [],
     },
     {

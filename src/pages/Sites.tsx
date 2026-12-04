@@ -85,8 +85,8 @@ export default function Sites() {
                   <span className="absolute inset-x-3 top-10 h-1.5 w-1/2 rounded-full" style={{ background: 'var(--line)' }} />
                 </div>
                 <div className="flex-1">
-                  <div className="text-[15px] font-semibold">{template.name}</div>
-                  <p className="text-[12.5px] text-[var(--muted)] mt-0.5 leading-relaxed">{template.description}</p>
+                  <div className="text-[15px] font-semibold">{t(`template.${template.id}.name`)}</div>
+                  <p className="text-[12.5px] text-[var(--muted)] mt-0.5 leading-relaxed">{t(`template.${template.id}.desc`)}</p>
                   <div className="text-[11.5px] text-[var(--faint)] mt-1.5">
                     {t('sites.fileCount', { count: String(Object.keys(template.files).length) })}
                   </div>

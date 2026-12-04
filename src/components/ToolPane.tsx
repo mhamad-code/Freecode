@@ -26,8 +26,10 @@ import {
   Lock,
   MoreHorizontal,
   PanelRightClose,
+  Play,
   Plus,
   RotateCw,
+  Square,
   Search,
   Sparkles,
   SquareTerminal,
@@ -37,7 +39,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
-import { runtimeSupport, startPreviewWithRuntime, useRuntime } from '../runtime';
+import { reloadPreview, runtimeSupport, startPreviewWithRuntime, useRuntime } from '../runtime';
 import {
   createPullRequest,
   createRemoteBranch,
@@ -1002,9 +1004,29 @@ function PreviewPanel() {
   const files = useStore((s) => s.fileContents);
   const [device, setDevice] = useState<'phone' | 'tablet' | 'desktop'>('phone');
   const [reloadKey, setReloadKey] = useState(0);
+  const [fitWidth, setFitWidth] = useState(0);
+  const [runBusy, setRunBusy] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
   const supported = runtimeSupport() === 'full';
   const busy = runtime.phase === 'booting' || runtime.previewPhase === 'starting';
-  const running = runtime.previewPhase === 'running' && Boolean(runtime.previewUrl);
+  const serverUrl = runtime.serverUrl ?? runtime.previewUrl;
+  const running = Boolean(serverUrl) && (runtime.previewPhase === 'running' || runtime.serverPhase === 'running');
+  const projectRunning = runtime.serverPhase === 'running' || runtime.serverPhase === 'starting';
+  const port = runtime.serverPort ?? 5173;
+
+  // The device frame shrinks to the panel instead of being clipped.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => setFitWidth(el.clientWidth));
+    observer.observe(el);
+    setFitWidth(el.clientWidth);
+    return () => observer.disconnect();
+  }, []);
+
+  const design = device === 'phone' ? { w: 320, h: 620 } : device === 'tablet' ? { w: 520, h: 560 } : { w: Math.max(360, fitWidth - 32), h: 560 };
+  const avail = Math.max(200, (fitWidth || design.w + 32) - 32);
+  const scale = design.w > avail ? Math.max(0.4, avail / design.w) : 1;
 
   const start = () => {
     void startPreviewWithRuntime(files).catch(() => {
@@ -1012,22 +1034,56 @@ function PreviewPanel() {
     });
   };
 
+  const runProject = async () => {
+    setRunBusy(true);
+    try {
+      const { startProjectServer } = await import('../runtime');
+      const result = await startProjectServer(files);
+      if (result.url) useStore.getState().openTool('preview');
+    } finally {
+      setRunBusy(false);
+    }
+  };
+
+  const stopProject = async () => {
+    const { stopAll } = await import('../runtime');
+    await stopAll();
+  };
+
   return (
     <div className="h-full flex flex-col">
-      <div className="flex items-center gap-2 px-3 h-11 border-b border-[var(--line)]">
+      <div className="flex items-center gap-2 px-3 h-11 border-b border-[var(--line)] flex-wrap">
         <Segmented
           value={device}
           onChange={setDevice}
           options={[
-            { value: 'phone', label: 'Phone' },
-            { value: 'tablet', label: 'Tablet' },
-            { value: 'desktop', label: 'Desktop' },
+            { value: 'phone', label: t('preview.phone') },
+            { value: 'tablet', label: t('preview.tablet') },
+            { value: 'desktop', label: t('preview.desktop') },
           ]}
         />
-        <Badge tone={running ? 'accent' : 'info'} dot={running}>localhost:5173</Badge>
+        <Badge
+          tone={projectRunning ? 'accent' : running ? 'accent' : 'info'}
+          dot={projectRunning || running}
+        >
+          {t('preview.port', { port: String(port) })}
+        </Badge>
         <div className="ms-auto flex items-center gap-1.5">
+          {supported ? (
+            projectRunning ? (
+              <Btn size="sm" variant="outline" onClick={() => void stopProject()}>
+                <Square size={13} />
+                {t('preview.stop')}
+              </Btn>
+            ) : (
+              <Btn size="sm" variant="outline" disabled={runBusy} onClick={() => void runProject()}>
+                <Play size={13} />
+                {runBusy ? t('preview.starting') : t('preview.run')}
+              </Btn>
+            )
+          ) : null}
           {running ? (
-            <IBtn label={t('preview.reload')} onClick={() => setReloadKey((k) => k + 1)}>
+            <IBtn label={t('preview.reload')} onClick={() => { setReloadKey((k) => k + 1); reloadPreview(); }}>
               <RotateCw size={16} />
             </IBtn>
           ) : null}
@@ -1038,26 +1094,40 @@ function PreviewPanel() {
           ) : null}
         </div>
       </div>
-      <div className="flex-1 grid place-items-center p-4 overflow-auto" style={{ background: 'var(--bg)' }}>
+      {runtime.serverError ? (
+        <div className="px-3 py-1.5 text-[12px] font-mono whitespace-pre-wrap max-h-24 overflow-auto" style={{ color: 'var(--danger)', borderBottom: '1px solid var(--line)' }} dir="ltr">
+          {runtime.serverError}
+        </div>
+      ) : null}
+      <div ref={stageRef} className="flex-1 grid place-items-center p-4 overflow-auto" style={{ background: 'var(--bg)' }}>
         {running ? (
           <div
             className="overflow-hidden"
             style={{
-              width: device === 'phone' ? 320 : device === 'tablet' ? 520 : '100%',
-              maxWidth: '100%',
-              height: device === 'phone' ? 620 : 560,
-              border: '8px solid var(--line-strong)',
-              borderRadius: device === 'phone' ? 28 : 14,
-              background: 'var(--panel)',
+              width: design.w * scale,
+              height: design.h * scale,
             }}
           >
-            <iframe
-              key={reloadKey}
-              title={t('launcher.preview')}
-              src={runtime.previewUrl ?? 'about:blank'}
-              className="w-full h-full"
-              style={{ border: 0, background: 'var(--panel)' }}
-            />
+            <div
+              className="overflow-hidden"
+              style={{
+                width: design.w,
+                height: design.h,
+                transform: `scale(${scale})`,
+                transformOrigin: 'top left',
+                border: '8px solid var(--line-strong)',
+                borderRadius: device === 'phone' ? 28 : 14,
+                background: 'var(--panel)',
+              }}
+            >
+              <iframe
+                key={`${serverUrl}-${reloadKey}-${runtime.previewReload}`}
+                title={t('launcher.preview')}
+                src={serverUrl ?? 'about:blank'}
+                className="w-full h-full"
+                style={{ border: 0, background: 'var(--panel)' }}
+              />
+            </div>
           </div>
         ) : (
           <div className="text-center max-w-[360px]">
@@ -1906,7 +1976,7 @@ function ChangesPanel() {
               />
               <button
                 type="button"
-                aria-label="Generate commit message"
+                aria-label={t('changes.generateMessage')}
                 disabled
                 title={t('changes.generateUnavailable')}
                 className="absolute top-2 end-2 text-[var(--faint)] opacity-50 cursor-not-allowed"
@@ -1925,7 +1995,7 @@ function ChangesPanel() {
                   onClick={() => void commit()}
                   className="rounded-e-none"
                 >
-                  {t('changes.commitLocal')} {staged.length ? `${staged.length} files` : ''}
+                  {t('changes.commitLocal')} {staged.length ? t('changes.filesCount', { n: String(staged.length) }) : ''}
                 </Btn>
                 <Menu
                   trigger={<Btn size="sm" variant="primary" className="rounded-s-none border-s border-[color-mix(in_srgb,var(--accent)_60%,#000)] px-1.5"><ChevronDown size={14} /></Btn>}

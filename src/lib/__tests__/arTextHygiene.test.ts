@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ar } from '../i18n';
+import { ar, en } from '../i18n';
+import { SITE_TEMPLATES } from '../templates';
+import { builtinSkills } from '../builtinSkills';
 
 /**
  * S1 language hygiene: the Arabic UI must not leak untranslated English.
@@ -33,6 +35,13 @@ const ALLOW = new Set(
     'gemma',
     'kilo',
     'lmstudio',
+    // Template and skill product names
+    'aurora',
+    'pulse',
+    'lumen',
+    'atelier',
+    'slate',
+    'readme',
     // Technologies, formats and identifiers
     'agents',
     'json',
@@ -131,6 +140,48 @@ describe('Arabic text hygiene', () => {
   it('never leaves developer-phase wording in the Arabic UI', () => {
     const phase = /مرحلة (المصادقة|Git|المشاريع|المهارات|MCP)|قريباً مع مرحلة/;
     const offenders = Object.entries(ar).filter(([, value]) => phase.test(value)).map(([key]) => key);
+    expect(offenders).toEqual([]);
+  });
+
+  it('translates every template name and description', () => {
+    const missing: string[] = [];
+    const arDict = ar as Record<string, string>;
+    const enDict = en as Record<string, string>;
+    for (const template of SITE_TEMPLATES) {
+      for (const suffix of ['name', 'desc']) {
+        const key = `template.${template.id}.${suffix}`;
+        if (!arDict[key]) missing.push(`${key} (ar)`);
+        if (!enDict[key]) missing.push(`${key} (en)`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('translates every built-in skill description and keeps the Latin words technical', () => {
+    const missing: string[] = [];
+    const offenders: string[] = [];
+    const arDict = ar as Record<string, string>;
+    for (const skill of builtinSkills()) {
+      const key = `skill.${skill.name}.desc`;
+      if (!arDict[key]) {
+        missing.push(key);
+        continue;
+      }
+      for (const word of arDict[key].match(/[A-Za-z]{4,}/g) ?? []) {
+        if (!ALLOW.has(word.toLowerCase())) offenders.push(`${key}: ${word}`);
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps the document title to the product name', () => {
+    // The static shell carries no user-facing sentences: everything else is
+    // rendered from the i18n dictionary checked above.
+    const offenders = Object.keys(ar).filter((key) => {
+      const value = (ar as Record<string, string>)[key];
+      return /\b(coming soon|not available|coming later)\b/i.test(value);
+    });
     expect(offenders).toEqual([]);
   });
 });

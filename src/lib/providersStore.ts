@@ -17,12 +17,55 @@ export function profileId(): string {
   }
 }
 
+/**
+ * A saved profile can outlive the endpoint it was saved with. The built-in
+ * definitions (address, enabled state, CORS verdict) are owned by the code; the
+ * user's models, keys and cooldowns are preserved on top of them.
+ */
+export function mergeBuiltinDefaults(list: ProviderConfig[]): ProviderConfig[] {
+  const defaults = builtinFreeProviders();
+  const merged = list.map((saved) => {
+    if (saved.kind !== 'builtin-free') return saved;
+    const fresh = defaults.find((d) => d.id === saved.id);
+    if (!fresh) return saved;
+    return {
+      ...saved,
+      label: fresh.label,
+      baseUrl: fresh.baseUrl,
+      altBaseUrls: fresh.altBaseUrls,
+      // A built-in that never produced a model cannot have been disabled on
+      // purpose, so a fix to its default state takes effect on old profiles.
+      enabled:
+        saved.enabled === false && fresh.enabled && saved.models.length === 0
+          ? fresh.enabled
+          : saved.enabled === undefined
+            ? fresh.enabled
+            : saved.enabled,
+      order: fresh.order,
+      catalog: fresh.catalog,
+      limits: fresh.limits,
+      corsStatus: fresh.corsStatus,
+      corsEvidence: fresh.corsEvidence,
+      signupUrl: fresh.signupUrl,
+      // How a built-in authenticates is owned by the code; a key the user saved
+      // is kept in the vault, so the reference list can follow the code.
+      auth: fresh.auth,
+      keys: saved.keys.length ? saved.keys : fresh.keys,
+    };
+  });
+  // A built-in added after this profile was created only exists in the code.
+  for (const fresh of defaults) {
+    if (!merged.some((p) => p.id === fresh.id)) merged.push(fresh);
+  }
+  return merged.sort((a, b) => a.order - b.order);
+}
+
 export function loadProviders(): ProviderConfig[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as ProviderConfig[];
-      if (Array.isArray(parsed) && parsed.length) return parsed;
+      if (Array.isArray(parsed) && parsed.length) return mergeBuiltinDefaults(parsed);
     }
   } catch {
     // fall through to defaults
@@ -60,8 +103,14 @@ export async function removeProviderKey(providerId: string): Promise<void> {
 }
 
 export async function secretFor(providerId: string, keyId: string): Promise<string | undefined> {
-  const vault = await Vault.open(profileId());
-  return vault.get(secretId(providerId, keyId));
+  try {
+    const vault = await Vault.open(profileId());
+    return await vault.get(secretId(providerId, keyId));
+  } catch {
+    // No IndexedDB (blocked or unsupported): the provider must fail honestly
+    // instead of throwing before its request is even made.
+    return undefined;
+  }
 }
 
 export function registryFor(
@@ -128,9 +177,16 @@ export function clearProviderFailure(list: ProviderConfig[], providerId: string)
   );
 }
 
-export function providerStatus(config: ProviderConfig): 'ready' | 'unreachable' | 'disabled' {
+export function providerStatus(
+  config: ProviderConfig,
+): 'ready' | 'unreachable' | 'disabled' | 'unsupported' | 'untested' | 'needs-key' {
+  // A CORS verdict is a fact about the service, not about this profile.
+  if (config.corsStatus === 'blocked') return 'unsupported';
   if (!config.enabled) return 'disabled';
-  if (config.corsStatus === 'blocked') return 'unreachable';
-  if (config.models.length) return 'ready';
-  return config.corsStatus === 'unknown' ? 'ready' : 'unreachable';
+  const models = config.models.filter((m) => !m.retired);
+  if (models.some((m) => m.health === 'ok')) return 'ready';
+  // A catalog that loads but answers 401 on every call needs a key.
+  if (models.length && models.every((m) => m.health === 'needs-key')) return 'needs-key';
+  if (models.length) return 'untested';
+  return config.corsStatus === 'unknown' ? 'untested' : 'unreachable';
 }

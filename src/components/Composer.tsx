@@ -31,7 +31,7 @@ import { probeModel, recordHealth, resolveWorkingModel } from '../lib/modelProbe
 import { loadProviders, saveProviders } from '../lib/providersStore';
 import { useCatalog } from '../lib/useCatalog';
 import type { Effort, Mode } from '../lib/types';
-import { Badge, Btn, IBtn, Menu, MenuItem, SearchInput, Segmented, Tip, useMedia } from './ui';
+import { Badge, Btn, Dialog, IBtn, Menu, MenuItem, SearchInput, Segmented, Tip, useMedia } from './ui';
 import { Popover } from './Popover';
 
 /** Demo models: only reachable with ?mock=1, never mixed into a real catalog. */
@@ -102,6 +102,14 @@ export function Composer() {
   const [showAll, setShowAll] = useState(false);
   const [probing, setProbing] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [consented, setConsented] = useState(() => {
+    try {
+      return localStorage.getItem('fc.freeConsent') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [consentText, setConsentText] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const providers = useCatalog();
@@ -225,10 +233,22 @@ export function Composer() {
     }
   };
 
+  const useAnyway = (model: CatalogModel) => {
+    setModel(model.id);
+    toast(t('model.useAnywayWarn', { model: model.id }));
+  };
+
   const submit = (value?: string) => {
     const v = (value ?? text).trim();
     if (!v) return;
     setContextOpen(false);
+    // A shared free router may forward the prompt to a provider that logs it.
+    // Say so once, before the first message that leaves the device.
+    const target = activeModel ?? defaultModel;
+    if (!mock && target?.shared && !consented) {
+      setConsentText(v);
+      return;
+    }
     if (running) {
       enqueue(v);
       setText('');
@@ -481,28 +501,41 @@ export function Composer() {
                           <span className="ms-auto">{group.models.length}</span>
                         </div>
                         {group.models.map((m) => (
-                          <button
+                          <div
                             key={`${group.providerId}:${m.id}`}
-                            type="button"
-                            onClick={() => void selectModel(m)}
-                            className="w-full px-2 py-1.5 rounded-[9px] text-start hover:bg-[var(--hover)]"
+                            className="px-2 py-1.5 rounded-[9px] hover:bg-[var(--hover)]"
                           >
-                            <div className="flex items-center gap-1.5 text-[14px] flex-wrap">
-                              <span className="flex-1 truncate" dir="ltr">{m.label}</span>
-                              {probing === m.id ? <span className="spinner" /> : null}
-                              {m.free ? <Badge tone="accent">{t('model.free')}</Badge> : null}
-                              {m.price === 'unverified' ? <Badge tone="warning">{t('model.unverified')}</Badge> : null}
-                              {m.kind !== 'chat' ? <Badge tone="neutral">{t('model.notChat')}</Badge> : null}
-                              {m.tools ? <Badge>{t('model.tools')}</Badge> : null}
-                              {m.reasoning ? <Badge tone="info">{t('model.reasoning')}</Badge> : null}
-                              {m.health === 'ok' ? <Badge tone="accent">{t('model.testedOk')}</Badge> : null}
-                              {session.model === m.id ? <Check size={15} className="text-[var(--accent)]" /> : null}
-                            </div>
-                            <div className="text-[12px] text-[var(--muted)] truncate" dir="ltr">
-                              {m.id}
-                              {m.contextWindow ? ` · ${Math.round(m.contextWindow / 1000)}k` : ''}
-                            </div>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => void selectModel(m)}
+                              className="w-full text-start"
+                            >
+                              <div className="flex items-center gap-1.5 text-[14px] flex-wrap">
+                                <span className="flex-1 truncate" dir="ltr">{m.label}</span>
+                                {probing === m.id ? <span className="spinner" /> : null}
+                                {m.free ? <Badge tone="accent">{t('model.free')}</Badge> : null}
+                                {m.price === 'unverified' ? <Badge tone="warning">{t('model.unverified')}</Badge> : null}
+                                {m.kind !== 'chat' ? <Badge tone="neutral">{t('model.notChat')}</Badge> : null}
+                                {m.tools ? <Badge>{t('model.tools')}</Badge> : null}
+                                {m.reasoning ? <Badge tone="info">{t('model.reasoning')}</Badge> : null}
+                                {m.health === 'ok' ? <Badge tone="accent">{t('model.testedOk')}</Badge> : null}
+                                {session.model === m.id ? <Check size={15} className="text-[var(--accent)]" /> : null}
+                              </div>
+                              <div className="text-[12px] text-[var(--muted)] truncate" dir="ltr">
+                                {m.id}
+                                {m.contextWindow ? ` · ${Math.round(m.contextWindow / 1000)}k` : ''}
+                              </div>
+                            </button>
+                            {m.health !== 'ok' ? (
+                              <button
+                                type="button"
+                                onClick={() => useAnyway(m)}
+                                className="text-[12px] underline text-[var(--muted)] hover:text-[var(--text)]"
+                              >
+                                {t('model.useAnyway')}
+                              </button>
+                            ) : null}
+                          </div>
                         ))}
                       </div>
                     ))}
@@ -660,6 +693,43 @@ export function Composer() {
           </div>
         ) : null}
       </div>
+
+      <Dialog
+        open={consentText !== null}
+        onClose={() => setConsentText(null)}
+        title={t('consent.title')}
+        width={460}
+        footer={
+          <>
+            <Btn variant="ghost" onClick={() => setConsentText(null)}>
+              {t('common.cancel')}
+            </Btn>
+            <Btn
+              variant="primary"
+              onClick={() => {
+                try {
+                  localStorage.setItem('fc.freeConsent', '1');
+                } catch {
+                  // the warning still shows on the next send
+                }
+                setConsented(true);
+                const pending = consentText;
+                setConsentText(null);
+                if (pending) {
+                  send(pending);
+                  setText('');
+                  setDraft('');
+                  setMenu(null);
+                }
+              }}
+            >
+              {t('consent.continue')}
+            </Btn>
+          </>
+        }
+      >
+        <p className="text-[13.5px] text-[var(--muted)]">{t('consent.body')}</p>
+      </Dialog>
     </div>
   );
 }

@@ -9,6 +9,8 @@ export type IntegrationState = 'ready' | 'soon' | 'proxy' | 'reconnect';
 export interface IntegrationField {
   key: string;
   label: string;
+  /** i18n key for the visible label; `label` stays as the English fallback. */
+  labelKey?: string;
   placeholder?: string;
   helper?: string;
   value?: string;
@@ -49,8 +51,14 @@ async function jsonOrThrow(res: Response, what: string): Promise<unknown> {
   return res.json();
 }
 
-function tokenField(key = 'token', label = 'Access token'): IntegrationField {
-  return { key, label, placeholder: '…', helper: 'Kept in this tab only (sessionStorage). It is never written to your profile, backups or a URL.' };
+function tokenField(key = 'token', labelKey = 'integration.field.token'): IntegrationField {
+  return {
+    key,
+    label: labelKey,
+    labelKey,
+    placeholder: '…',
+    helper: 'Kept in this tab only (sessionStorage). It is never written to your profile, backups or a URL.',
+  };
 }
 
 const githubToken = (values: Record<string, string>) => values.token?.trim() ?? '';
@@ -62,7 +70,7 @@ export const INTEGRATION_SPECS: Record<string, IntegrationSpec> = {
     reason: 'Verified against api.github.com before the token is kept.',
     docs: 'https://github.com/settings/tokens',
     cors: { allowed: true, checked: CHECKED, observed: 'access-control-allow-origin: * (HTTP 401 without a token)' },
-    fields: [tokenField('token', 'Personal access token')],
+    fields: [tokenField('token', 'integration.field.pat')],
     probe: async (values, fetchImpl = fetch) => {
       const res = await fetchImpl('https://api.github.com/user', {
         headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${githubToken(values)}` },
@@ -79,7 +87,7 @@ export const INTEGRATION_SPECS: Record<string, IntegrationSpec> = {
     cors: { allowed: true, checked: CHECKED, observed: 'access-control-allow-origin: * (HTTP 401 without a token)' },
     fields: [
       tokenField(),
-      { key: 'version', label: 'API version', value: '2022-06-28' },
+      { key: 'version', label: 'API version', labelKey: 'integration.field.apiVersion', value: '2022-06-28' },
     ],
     probe: async (values, fetchImpl = fetch) => {
       const res = await fetchImpl('https://api.notion.com/v1/users/me', {
@@ -107,7 +115,7 @@ export const INTEGRATION_SPECS: Record<string, IntegrationSpec> = {
     reason: 'The Linear GraphQL API answers browser requests with a personal API key.',
     docs: 'https://linear.app/settings/api',
     cors: { allowed: true, checked: CHECKED, observed: 'access-control-allow-origin echoes the app origin (HTTP 400 without a body)' },
-    fields: [tokenField('token', 'Personal API key')],
+    fields: [tokenField('token', 'integration.field.apiKey')],
     probe: async (values, fetchImpl = fetch) => {
       const res = await fetchImpl('https://api.linear.app/graphql', {
         method: 'POST',
@@ -143,7 +151,7 @@ export const INTEGRATION_SPECS: Record<string, IntegrationSpec> = {
     reason: 'Figma personal access tokens work from the browser.',
     docs: 'https://www.figma.com/developers/api#access-tokens',
     cors: { allowed: true, checked: CHECKED, observed: 'access-control-allow-origin: * (HTTP 401 without a token)' },
-    fields: [tokenField('token', 'Personal access token')],
+    fields: [tokenField('token', 'integration.field.pat')],
     probe: async (values, fetchImpl = fetch) => {
       const res = await fetchImpl('https://api.figma.com/v1/me', {
         headers: { 'x-figma-token': values.token?.trim() ?? '' },
@@ -173,7 +181,7 @@ export const INTEGRATION_SPECS: Record<string, IntegrationSpec> = {
     reason: 'PostHog personal API keys work from the browser.',
     docs: 'https://app.posthog.com/settings/user-api-keys',
     cors: { allowed: true, checked: CHECKED, observed: 'access-control-allow-origin: * (HTTP 401 without a key)' },
-    fields: [tokenField('token', 'Personal API key')],
+    fields: [tokenField('token', 'integration.field.apiKey')],
     probe: async (values, fetchImpl = fetch) => {
       const res = await fetchImpl('https://app.posthog.com/api/users/@me/', {
         headers: { authorization: `Bearer ${values.token?.trim() ?? ''}` },

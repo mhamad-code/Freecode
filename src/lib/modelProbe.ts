@@ -133,6 +133,12 @@ export async function resolveWorkingModel(
     ? all.find((m) => m.id === preferred && m.kind === 'chat')
     : undefined;
   if (preferredHit) ordered.push(preferredHit);
+  // A model that already answered is tried before anything untested: probing
+  // costs a real request and a free-mode quota, and an untested model must
+  // never stand in front of one that is known to work.
+  for (const model of catalog.filter((m) => m.health === 'ok')) {
+    if (!ordered.some((m) => m.id === model.id && m.providerId === model.providerId)) ordered.push(model);
+  }
   for (const model of probeOrder(catalog)) {
     if (!ordered.some((m) => m.id === model.id && m.providerId === model.providerId)) ordered.push(model);
   }

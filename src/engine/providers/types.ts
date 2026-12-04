@@ -75,6 +75,12 @@ export interface ProviderConfig {
   limits?: { perHour?: number; perMinute?: number; note?: string };
   quirks: ProviderQuirks;
   proxyUrl?: string;
+  /** Candidate base URLs for a built-in service that moved; the first working one wins. */
+  altBaseUrls?: string[];
+  /** Why a provider cannot be used from a browser (evidence, not a guess). */
+  corsEvidence?: string;
+  /** Where the user creates a key for this service. */
+  signupUrl?: string;
   corsStatus: CorsStatus;
   models: ModelInfo[];
   lastCatalogAt?: number;

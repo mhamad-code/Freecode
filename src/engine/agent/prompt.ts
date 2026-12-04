@@ -41,6 +41,13 @@ export function buildSystemPrompt(opts: PromptOptions): string {
       '- Never print, store or transmit secrets. Ask before destructive or irreversible actions.',
       "- Be concise. No emojis. Reply in the user's language.",
     ].join('\n'),
+    [
+      'RUNNING A PROJECT',
+      '- After you create or change a runnable project, run it yourself: run_command with background: true (e.g. "npm run dev" or "node server.js").',
+      '- Then open it with preview_open and check the logs with shell_status before you say it works. A server that has not announced a port is not running yet.',
+      '- If the process exits or prints an error, read that output, fix the cause, and run it again. Never claim a preview works without opening it.',
+      '- Stop what you started with shell_kill when it is no longer needed.',
+    ].join('\n'),
     MODE_BLOCK[opts.mode],
     `PERMISSION MODE: ${opts.permissionMode}`,
   ];

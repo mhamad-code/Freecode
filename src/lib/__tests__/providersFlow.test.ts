@@ -67,13 +67,19 @@ describe('probe health classification', () => {
 });
 
 describe('provider diagnostics', () => {
-  it('reports CORS when only the no-cors request succeeds', async () => {
-    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
-      if (init?.mode === 'no-cors') return new Response(null, { status: 200 });
+  it('never probes with no-cors, and says the browser hides the cause', async () => {
+    const fetchImpl = vi.fn(async () => {
       throw new TypeError('Failed to fetch');
     }) as unknown as typeof fetch;
     const diag = await diagnoseEndpoint('https://api.example.test/models', { fetchImpl });
-    expect(diag.kind).toBe('cors');
+    expect(diag.kind).toBe('network');
+    expect(diag.detail).toContain('CORS');
+    // A no-cors probe is meaningless under COEP, so it must not happen.
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const calls = (fetchImpl as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls;
+    for (const call of calls) {
+      expect((call[1] as RequestInit | undefined)?.mode).toBeUndefined();
+    }
   });
 
   it('reports a network failure when both requests fail', async () => {
