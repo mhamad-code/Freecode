@@ -28,7 +28,6 @@ async function waitForServer(): Promise<void> {
 }
 
 beforeAll(async () => {
-  // @ts-expect-error node builtins are outside the app tsconfig; vitest runs in Node
   const { spawn } = await import('node:child_process');
   const nodeProcess = (globalThis as { process?: { execPath: string } }).process;
   child = spawn(nodeProcess?.execPath ?? 'node', ['scripts/fake-mcp.mjs', String(PORT)], {
