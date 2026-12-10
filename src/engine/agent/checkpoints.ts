@@ -1,3 +1,9 @@
+/**
+ * UNUSED AT RUNTIME. The agent's undo path is `src/lib/checkpoints.ts`
+ * (full-text snapshots captured at the start of each turn, restored from the
+ * checkpoint marker in the chat). This module only provides the manifest
+ * hashing helpers its unit test uses; do not build new features on it.
+ */
 import type { ProjectFS } from '../../storage/projectFs';
 
 export interface Manifest {

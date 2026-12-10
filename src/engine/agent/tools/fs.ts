@@ -20,6 +20,14 @@ async function currentHash(fs: ProjectFS, path: string): Promise<string | undefi
   return sha256Hex(await fs.read(path));
 }
 
+/**
+ * `N<TAB>line`: the guard hashes the real bytes, so the numbering is only for
+ * the model and never reaches the write path.
+ */
+function numberLines(lines: string[], firstLine: number): string {
+  return lines.map((line, index) => `${firstLine + index}\t${line}`).join('\n');
+}
+
 export async function readFileTool(
   io: ToolIO,
   path: string,
@@ -32,11 +40,11 @@ export async function readFileTool(
   io.guard.markRead(safe, sha);
   const text = decode(bytes);
   const lines = text.split('\n');
-  const start = Math.max(0, offset - 1);
-  const slice = lines.slice(start, start + limit);
+  const start = Math.max(0, Math.floor(offset) - 1);
+  const slice = lines.slice(start, start + Math.max(1, Math.floor(limit)));
   return {
     path: safe,
-    text: slice.join('\n'),
+    text: numberLines(slice, start + 1),
     totalLines: lines.length,
     sha,
     truncated: start + limit < lines.length,
@@ -78,6 +86,45 @@ export async function editFileTool(
   const sha = await sha256Hex(output);
   io.guard.markRead(safe, sha);
   return { path: safe, sha, matches: result.matches, fuzzy: result.fuzzy };
+}
+
+export interface MultiEdit {
+  old_str: string;
+  new_str: string;
+}
+
+/**
+ * Applies every edit to the file in memory first. One failed edit means the
+ * file is not written at all, so a half-applied patch can never land.
+ */
+export async function multiEditTool(
+  io: ToolIO,
+  path: string,
+  edits: MultiEdit[],
+): Promise<{ path: string; sha: string; applied: number }> {
+  const safe = safePath(path);
+  if (!safe) throw new Error('A file path is required');
+  if (!edits.length) throw new Error('At least one edit is required');
+  const bytes = await io.fs.read(safe);
+  const existing = await sha256Hex(bytes);
+  const check = io.guard.check(safe, existing);
+  if (!check.ok) throw new Error(check.reason);
+  let content = decode(bytes);
+  for (let index = 0; index < edits.length; index++) {
+    try {
+      content = applyEdit(content, edits[index].old_str, edits[index].new_str).content;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Edit ${index + 1} of ${edits.length} failed: ${reason}. Nothing was written to ${safe}.`,
+      );
+    }
+  }
+  const output = encode(content);
+  await io.fs.write(safe, output);
+  const sha = await sha256Hex(output);
+  io.guard.markRead(safe, sha);
+  return { path: safe, sha, applied: edits.length };
 }
 
 export async function listFilesTool(

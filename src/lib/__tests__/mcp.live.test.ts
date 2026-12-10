@@ -28,7 +28,16 @@ async function waitForServer(): Promise<void> {
 }
 
 beforeAll(async () => {
-  const { spawn } = await import('node:child_process');
+  // No @types/node in this browser project: the specifier is resolved at run
+  // time, which keeps `tsc -b` happy without a Node type dependency.
+  const specifier = 'node:child_process';
+  const { spawn } = (await import(/* @vite-ignore */ specifier)) as {
+    spawn: (
+      command: string,
+      args: string[],
+      options?: { stdio?: string },
+    ) => { kill: () => void };
+  };
   const nodeProcess = (globalThis as { process?: { execPath: string } }).process;
   child = spawn(nodeProcess?.execPath ?? 'node', ['scripts/fake-mcp.mjs', String(PORT)], {
     stdio: 'ignore',

@@ -10,14 +10,14 @@ export interface AgentTool {
 }
 
 export type AgentEvent =
-  | { type: 'text'; text: string }
-  | { type: 'thinking'; text: string }
-  | { type: 'tool_start'; name: string; args: Record<string, unknown> }
-  | { type: 'tool_end'; name: string; ok: boolean; result: string }
-  | { type: 'notice'; text: string }
-  | { type: 'banner'; text: string }
-  | { type: 'final'; text: string }
-  | { type: 'error'; message: string };
+  | { type: 'text'; text: string; sub?: string }
+  | { type: 'thinking'; text: string; sub?: string }
+  | { type: 'tool_start'; name: string; args: Record<string, unknown>; sub?: string }
+  | { type: 'tool_end'; name: string; ok: boolean; result: string; sub?: string }
+  | { type: 'notice'; text: string; sub?: string }
+  | { type: 'banner'; text: string; sub?: string }
+  | { type: 'final'; text: string; sub?: string }
+  | { type: 'error'; message: string; sub?: string };
 
 export type ModelFn = (
   req: ChatRequest,
@@ -46,6 +46,15 @@ export interface RunOptions {
   /** Called with the full message list after each step and each tool result. */
   onMessages?: (messages: ChatMessage[]) => void;
   onToolDone?: (callId: string, output: string) => void;
+  /** Called after a file-writing tool succeeded. */
+  onFileWrite?: (path: string) => void;
+  /**
+   * Runs after the model stops calling tools, but only when this turn wrote
+   * files. A non-null result is fed back as a failure to fix.
+   */
+  verify?: (messages: ChatMessage[]) => Promise<string | null>;
+  /** Upper bound on verification rounds per turn (default 2). */
+  maxVerifyRounds?: number;
 }
 
 export interface RunResult {
@@ -67,8 +76,14 @@ function parseArgs(raw: string): Record<string, unknown> {
   }
 }
 
+/** Tools that change the project; they make verification worth running. */
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch']);
+
 export async function runAgent(opts: RunOptions): Promise<RunResult> {
   const emit = (event: AgentEvent) => opts.onEvent?.(event);
+  const maxVerifyRounds = opts.maxVerifyRounds ?? 2;
+  let filesWritten = 0;
+  let verifyRounds = 0;
   const messages: ChatMessage[] = opts.messages.map((m) => ({ ...m }));
   const specs: ToolSpec[] = opts.tools.map((t) => ({
     name: t.name,
@@ -102,6 +117,26 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
     if (result.endedEarly) emit({ type: 'notice', text: 'The stream ended early.' });
 
     if (!result.toolCalls.length) {
+      if (opts.verify && filesWritten > 0 && verifyRounds < maxVerifyRounds) {
+        verifyRounds += 1;
+        emit({ type: 'notice', text: 'Verifying the changes…' });
+        let problem: string | null = null;
+        try {
+          problem = await opts.verify(messages);
+        } catch {
+          // A verifier that cannot run is not a failed change.
+          problem = null;
+        }
+        if (problem) {
+          emit({ type: 'notice', text: 'Verification failed — asking the model to fix it.' });
+          messages.push({
+            role: 'user',
+            text: `Verification failed:\n${problem.slice(0, 4000)}\nFix it.`,
+          });
+          opts.onMessages?.(messages);
+          continue;
+        }
+      }
       emit({ type: 'final', text: result.text });
       return { messages, text: result.text, steps: steps + 1, stopped: false };
     }
@@ -177,6 +212,10 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       emit({ type: 'tool_start', name: tool.name, args });
       try {
         const output = await tool.run(args, { signal: opts.signal });
+        if (WRITE_TOOLS.has(tool.name)) {
+          filesWritten += 1;
+          if (typeof args.path === 'string') opts.onFileWrite?.(args.path);
+        }
         emit({ type: 'tool_end', name: tool.name, ok: true, result: output });
         messages.push({ role: 'tool', toolCallId: call.id, text: output });
         opts.onToolDone?.(call.id, output);

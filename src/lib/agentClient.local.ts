@@ -1,8 +1,16 @@
 import { buildSystemPrompt } from '../engine/agent/prompt';
-import { runAgent, type AgentEvent, type AgentTool } from '../engine/agent/loop';
+import { runAgent, type AgentEvent, type AgentTool, type ModelFn } from '../engine/agent/loop';
 import type { PermissionMode, Risk } from '../engine/agent/permissions';
+import { makeSubagentTools, type SubAgentRole } from '../engine/agent/subagents';
 import { WriteGuard } from '../engine/agent/tools/edit';
-import { editFileTool, listFilesTool, readFileTool, writeFileTool } from '../engine/agent/tools/fs';
+import {
+  editFileTool,
+  listFilesTool,
+  multiEditTool,
+  readFileTool,
+  writeFileTool,
+} from '../engine/agent/tools/fs';
+import { applyPatchTool } from '../engine/agent/tools/patch';
 import { grepFiles } from '../engine/agent/tools/search';
 import { ProviderError } from '../engine/providers/errors';
 import {
@@ -13,10 +21,10 @@ import {
   toLiteRequest,
 } from '../engine/providers/lite';
 import type { ChatMessage, Delta } from '../engine/providers/types';
-import { peekRuntime } from '../runtime/webcontainer';
-import { mountWorkspace, reloadPreview } from '../runtime';
+import { peekRuntime, runtimeSupport } from '../runtime/webcontainer';
+import { mountWorkspace, reloadPreview, runtimeSnapshot } from '../runtime';
 import { killProcess, processList, splitCommand, startProcess } from '../runtime/processes';
-import type { AgentSnapshot } from './types';
+import type { AgentSnapshot, Message } from './types';
 import { decode } from '../storage/projectFs';
 import { mountProjectFiles, projectFsFor, readProjectFile } from './projectBridge';
 import { registryFor, loadProviders, saveProviders, secretFor } from './providersStore';
@@ -30,6 +38,7 @@ import { unifiedPatch } from './diff';
 import { headContents } from './localGit';
 import { mcpAgentTools } from './mcp';
 import { recordProviderRequest } from './providerLog';
+import { buildIndex, findSymbols, getIndex, setIndex } from './projectIndex';
 import type { McpServer } from './types';
 
 export interface AskRequest {
@@ -66,6 +75,12 @@ export interface LiveTurnOptions {
   resume?: AgentSnapshot;
   /** Mirrors the running agent state into the store, for a reload/resume. */
   onAgentState?: (state: AgentSnapshot) => void;
+  /** Session "allow always" rules, keyed `tool:path-or-command`. */
+  allowedRules?: Set<string>;
+  /** Per-role model overrides for the read-only sub-agents. */
+  roleModels?: Partial<Record<SubAgentRole, string>>;
+  /** Run the automatic verification loop after files are written (default on). */
+  verify?: boolean;
   signal?: AbortSignal;
 }
 
@@ -141,6 +156,81 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
     return files;
   };
 
+  const CHECK_SCRIPTS = ['typecheck', 'build', 'test'] as const;
+  const CHECK_TIMEOUT_MS = 120_000;
+
+  /** Runs the project's own check script in the container; a non-zero exit is the problem. */
+  const runProjectCheck = async (files: Record<string, string>): Promise<string | null> => {
+    const raw = files['package.json'];
+    if (!raw) return null;
+    let scripts: Record<string, unknown> = {};
+    try {
+      scripts = (JSON.parse(raw) as { scripts?: Record<string, unknown> }).scripts ?? {};
+    } catch {
+      return 'package.json is not valid JSON.';
+    }
+    const script = CHECK_SCRIPTS.find((name) => typeof scripts[name] === 'string');
+    if (!script) return null;
+    if (runtimeSupport() !== 'full') return null;
+    const container = peekRuntime();
+    if (!container) return null;
+    await mountWorkspace(files);
+    const child = await container.spawn('npm', ['run', script]);
+    const chunks: string[] = [];
+    let size = 0;
+    const pump = (async () => {
+      const reader = child.output.getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        if (size < 40_000) {
+          chunks.push(value);
+          size += value.length;
+        }
+      }
+    })().catch(() => undefined);
+    const timeout = new Promise<'timeout'>((resolve) =>
+      setTimeout(() => resolve('timeout'), CHECK_TIMEOUT_MS),
+    );
+    const exit = await Promise.race([child.exit, timeout]);
+    await pump;
+    const body = chunks.join('').replace(/\s+$/, '');
+    const tail = body.length > 2000 ? `…${body.slice(-2000)}` : body;
+    if (exit === 'timeout') {
+      void child.kill();
+      return `npm run ${script} did not finish within ${CHECK_TIMEOUT_MS / 1000}s.${tail ? `\n${tail}` : ''}`;
+    }
+    if (exit === 0) return null;
+    return `npm run ${script} exited with code ${exit}.${tail ? `\n${tail}` : ''}`;
+  };
+
+  /** Console errors the preview page reported about itself. */
+  const previewProblems = async (): Promise<string | null> => {
+    const snapshot = runtimeSnapshot();
+    if (snapshot.previewPhase !== 'running' || !snapshot.previewUrl) return null;
+    reloadPreview();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try {
+      const base = snapshot.previewUrl.replace(/\/$/, '');
+      const res = await fetch(`${base}/__errors`, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const errors = (await res.json()) as { message?: string }[];
+      const messages = [...new Set(errors.map((error) => String(error.message ?? '')).filter(Boolean))].slice(-5);
+      if (!messages.length) return null;
+      return `The preview reported errors:\n${messages.map((entry) => `- ${entry}`).join('\n')}`;
+    } catch {
+      return null;
+    }
+  };
+
+  const verify = async (): Promise<string | null> => {
+    if (opts.verify === false) return null;
+    const files = await readAll();
+    const fromRuntime = await runProjectCheck(files);
+    if (fromRuntime) return fromRuntime;
+    return previewProblems();
+  };
+
 const RUNNABLE = new Set(['node', 'npm', 'npx']);
 
   const tools: AgentTool[] = [
@@ -197,6 +287,25 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         ),
     },
     {
+      name: 'find_symbol',
+      description:
+        'Find files that declare a symbol (function, class, const, interface, type) using the project index.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string' } },
+        required: ['query'],
+      },
+      risk: 'low',
+      run: async (args) => {
+        const query = String(args.query ?? '').trim();
+        if (!query) throw new Error('A symbol name is required.');
+        const index = getIndex(opts.sessionId) ?? buildIndex(await readAll());
+        setIndex(opts.sessionId, index);
+        const hits = findSymbols(index, query);
+        return hits.length ? JSON.stringify(hits) : `No symbol matches "${query}".`;
+      },
+    },
+    {
       name: 'write_file',
       description: 'Create or overwrite a file. Read an existing file before overwriting it.',
       parameters: {
@@ -232,6 +341,53 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
       },
     },
     {
+      name: 'multi_edit',
+      description:
+        'Apply several exact-string edits to one file, in order. If any edit fails, nothing is written and the failing edit is reported.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { old_str: { type: 'string' }, new_str: { type: 'string' } },
+              required: ['old_str', 'new_str'],
+            },
+          },
+        },
+        required: ['path', 'edits'],
+      },
+      risk: 'medium',
+      run: async (args) => {
+        const raw = typeof args.edits === 'string' ? JSON.parse(args.edits) : args.edits;
+        const edits = (Array.isArray(raw) ? raw : []).map((edit) => {
+          const entry = edit as { old_str?: unknown; new_str?: unknown };
+          return { old_str: String(entry?.old_str ?? ''), new_str: String(entry?.new_str ?? '') };
+        });
+        const result = await multiEditTool(io, String(args.path ?? ''), edits);
+        await publish(result.path);
+        return `Edited ${result.path} (${result.applied} edits)`;
+      },
+    },
+    {
+      name: 'apply_patch',
+      description:
+        'Apply a unified diff (git style) to one or more files. Every hunk is validated against the real content first; if anything does not match, nothing is written.',
+      parameters: {
+        type: 'object',
+        properties: { patch: { type: 'string' } },
+        required: ['patch'],
+      },
+      risk: 'medium',
+      run: async (args) => {
+        const result = await applyPatchTool(io, String(args.patch ?? ''));
+        for (const path of result.files) await publish(path);
+        return result.summary;
+      },
+    },
+    {
       name: 'use_skill',
       description: `Load the full instructions of an enabled skill before following it. Skills: ${(opts.skills ?? []).map((s) => s.name).join(', ') || 'none enabled'}.`,
       parameters: {
@@ -253,6 +409,43 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         }
         state.markSkillUsed(skill.id);
         return skill.body ?? skill.description;
+      },
+    },
+    {
+      name: 'plan_propose',
+      description:
+        'Record the plan for this turn in the Plan panel instead of editing files. Use it in Plan mode.',
+      parameters: {
+        type: 'object',
+        properties: { plan: { type: 'string' } },
+        required: ['plan'],
+      },
+      risk: 'low',
+      run: async (args) => {
+        const plan = String(args.plan ?? '').trim();
+        if (!plan) throw new Error('A plan is required.');
+        const { useStore } = await import('../store');
+        useStore.getState().setAgentPlan(plan);
+        return 'Plan recorded.';
+      },
+    },
+    {
+      name: 'mission_update',
+      description:
+        'Record the mission status (and optional progress) so the user can follow an autonomous run.',
+      parameters: {
+        type: 'object',
+        properties: { status: { type: 'string' }, progress: { type: 'string' } },
+        required: ['status'],
+      },
+      risk: 'low',
+      run: async (args) => {
+        const status = String(args.status ?? '').trim();
+        if (!status) throw new Error('A status is required.');
+        const progress = typeof args.progress === 'string' ? args.progress.trim() : undefined;
+        const { useStore } = await import('../store');
+        useStore.getState().setMissionState({ status, progress });
+        return 'Mission updated.';
       },
     },
     {
@@ -502,11 +695,36 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
     ...mcpAgentTools(opts.mcp ?? []),
   ];
 
+  /**
+   * Sub-agents keep the parent's provider and model shape, minus the light-mode
+   * reshaping: they are read-only and only ever run inside a real tool turn.
+   */
+  const subModel: ModelFn = async (req, onDelta) => {
+    recordRequest(choice.providerId);
+    return registry.chat(choice.providerId, { ...req, model: req.model || choice.modelId }, onDelta);
+  };
+  tools.push(
+    ...makeSubagentTools(
+      {
+        model: subModel,
+        modelId: choice.modelId,
+        permissionMode: 'read-only',
+        ask: opts.ask,
+        signal: opts.signal,
+        onEvent: opts.onEvent,
+        allowedRules: opts.allowedRules,
+        models: opts.roleModels,
+      },
+      tools,
+    ),
+  );
+
+  const runtimeFull = runtimeSupport() === 'full';
   const system = lite
     ? LITE_SYSTEM_PROMPT
     : buildSystemPrompt({
-        projectRoot: '',
-        runtime: 'limited',
+        projectRoot: runtimeFull ? 'project' : '/',
+        runtime: runtimeFull ? 'full' : 'limited',
         permissionMode: opts.permissionMode,
         mode: opts.mode,
         locale: opts.lang,
@@ -534,10 +752,12 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         })),
       ).length;
   let latest: ChatMessage[] = baseMessages;
+  let lastUsage: { inTok: number; outTok: number } | undefined;
   const publishState = () =>
     opts.onAgentState?.({
       messages: latest.map((message) => ({ ...message })),
       completed: { ...completed },
+      lastUsage,
       systemChars,
       toolChars,
       instructionChars,
@@ -561,10 +781,12 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
       publishState();
     },
     permissionMode: opts.permissionMode,
+    allowedRules: opts.allowedRules,
     mode: opts.mode === 'plan' ? 'plan' : 'build',
     signal: opts.signal,
     ask: opts.ask,
     onEvent: opts.onEvent,
+    verify: opts.verify === false ? undefined : verify,
     model: async (req, onDelta: (delta: Delta) => void) => {
       recordRequest(choice.providerId);
       const shaped = lite
@@ -583,6 +805,10 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
         const started = Date.now();
         try {
           const result = await registry.chat(choice.providerId, next, emit);
+          if (result.usage) {
+            lastUsage = { inTok: result.usage.inTok, outTok: result.usage.outTok };
+            publishState();
+          }
           recordUsage({
             provider: choice.providerId,
             model: choice.modelId,
@@ -644,4 +870,49 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
   });
 
   return { text: result.text };
+}
+
+/**
+ * A model-written compaction summary, requested only once the context passes
+ * the threshold. Any failure returns null so the deterministic summary is kept.
+ */
+export async function summarizeConversation(opts: {
+  messages: Message[];
+  lang: Lang;
+  model?: string;
+}): Promise<string | null> {
+  try {
+    const resolved = await resolveWorkingModel(opts.model);
+    if (!resolved.choice) return null;
+    const choice = resolved.choice;
+    const transcript = opts.messages
+      .map((message) =>
+        message.kind === 'user'
+          ? `User: ${message.text}`
+          : `Assistant: ${message.turn.final || '(no final answer)'}`,
+      )
+      .join('\n\n')
+      .slice(-24_000);
+    if (!transcript.trim()) return null;
+    const registry = registryFor(loadProviders());
+    const result = await registry.chat(choice.providerId, {
+      model: choice.modelId,
+      messages: [
+        {
+          role: 'system',
+          text:
+            'Compress this coding conversation into a compact working summary for the same agent: ' +
+            'the goal, the decisions, the files changed, the commands and their outcomes, and any ' +
+            'open problem. Plain text, no headings, at most 40 lines. Never invent anything.',
+        },
+        { role: 'user', text: transcript },
+      ],
+      maxTokens: 1200,
+      temperature: 0.2,
+    });
+    const text = result.text.trim();
+    return text || null;
+  } catch {
+    return null;
+  }
 }

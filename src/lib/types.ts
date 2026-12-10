@@ -10,6 +10,12 @@ export interface Action {
   label: string;
   value: string;
   status: 'running' | 'done';
+  /** Set when the tool finished: false means it threw. */
+  ok?: boolean;
+  /** The tool's result, truncated to 300 characters. */
+  result?: string;
+  /** The sub-agent that ran this tool, so the UI can nest it. */
+  sub?: string;
 }
 
 export interface Group {
@@ -24,6 +30,8 @@ export type Block =
 
 export type Permission = {
   id: string;
+  /** The tool name, kept so "allow always" can build its rule key. */
+  tool?: string;
   action: string;
   command?: string;
   path?: string;
@@ -39,6 +47,8 @@ export type Permission = {
 export interface AgentSnapshot {
   messages: ChatMessage[];
   completed: Record<string, string>;
+  /** Provider-reported usage of the last request, when the provider sent it. */
+  lastUsage?: { inTok: number; outTok: number };
   /** Characters of the real system prompt, tool schemas and instructions. */
   systemChars?: number;
   toolChars?: number;

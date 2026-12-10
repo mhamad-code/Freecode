@@ -2066,6 +2066,17 @@ function ChangesPanel() {
 function PlanPanel() {
   const { t } = useI18n();
   const setMode = useStore((s) => s.setSessionMode);
+  const plan = useStore((s) => s.agentPlan);
+  if (plan) {
+    return (
+      <div className="h-full overflow-y-auto p-6">
+        <div className="text-[16px] font-semibold">{t('launcher.plan')}</div>
+        <pre className="mt-3 whitespace-pre-wrap text-[13.5px] leading-relaxed" dir="auto">
+          {plan.text}
+        </pre>
+      </div>
+    );
+  }
   return (
     <div className="h-full overflow-y-auto p-6 flex flex-col items-center justify-center text-center">
       <ListTree size={24} className="text-[var(--faint)]" />

@@ -36,6 +36,11 @@ const path = require('path');
 const ROOT = process.cwd();
 const TYPES = ${MIME};
 
+// Reports the page's own console errors back to the static server, so the agent
+// can read them after a reload (the preview runs on its own origin).
+const errors = [];
+const CAPTURE = "(function(){function send(message){try{var x=new XMLHttpRequest();x.open('POST','/__errors',true);x.setRequestHeader('content-type','application/json');x.send(JSON.stringify({message:String(message).slice(0,300)}));}catch(error){}}window.addEventListener('error',function(event){send(event.message||'script error');});window.addEventListener('unhandledrejection',function(event){var reason=event.reason;send((reason&&(reason.stack||reason.message))||String(reason)||'unhandled rejection');});})();";
+
 function listing(prefix) {
   let entries = [];
   try {
@@ -63,6 +68,38 @@ const server = http.createServer(function (req, res) {
   } catch (error) {
     pathname = '/';
   }
+  if (pathname === '/__errors') {
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('access-control-allow-headers', 'content-type');
+    res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', function (chunk) { if (body.length < 8000) body += chunk; });
+      req.on('end', function () {
+        try {
+          const parsed = JSON.parse(body || '{}');
+          const text = String(parsed.message || '').slice(0, 400);
+          if (text) {
+            errors.push(text);
+            if (errors.length > 50) errors.shift();
+          }
+        } catch (error) {
+          // a malformed report is ignored, never fatal
+        }
+        res.writeHead(204, { 'cache-control': 'no-store' });
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(errors.map(function (message) { return { message: message }; })));
+    return;
+  }
   const target = path.join(ROOT, path.normalize(pathname).replace(/^(\\.\\.[\\/\\\\])+/, ''));
   if (target !== ROOT && !target.startsWith(ROOT + path.sep)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
@@ -85,10 +122,23 @@ const server = http.createServer(function (req, res) {
       return;
     }
   }
+  const type = TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
   res.writeHead(200, {
-    'content-type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
+    'content-type': type,
     'cache-control': 'no-store'
   });
+  if (type.indexOf('text/html') === 0) {
+    fs.readFile(file, 'utf8', function (readError, html) {
+      if (readError) {
+        res.end('');
+        return;
+      }
+      const tag = '<script>' + CAPTURE + '</script>';
+      const at = html.indexOf('</head>');
+      res.end(at === -1 ? tag + html : html.slice(0, at) + tag + html.slice(at));
+    });
+    return;
+  }
   fs.createReadStream(file).pipe(res);
 });
 

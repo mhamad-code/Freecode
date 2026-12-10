@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "note": "Each task is small and mechanically checkable. `expect` maps a path to { equals | contains | matches } and `absent` lists paths that must not exist. Tasks whose prompt triggers scripts/fake-openai.mjs's default `write` scenario (notes-*) pass against the fake server; the rest need a real OpenAI-compatible endpoint.",
+  "tasks": [
+    {
+      "id": "notes-create",
+      "prompt": "Create a short notes file for the project.",
+      "files": { "README.md": "# Project\n" },
+      "expect": { "notes.txt": { "contains": "hello from the fake model" } }
+    },
+    {
+      "id": "notes-second",
+      "prompt": "Write a notes file with the current status.",
+      "files": { "src/index.js": "console.log(1);\n" },
+      "expect": { "notes.txt": { "contains": "hello" } }
+    },
+    {
+      "id": "notes-third",
+      "prompt": "Add a notes file summarising what this repo does.",
+      "files": { "package.json": "{\"name\":\"demo\"}\n" },
+      "expect": { "notes.txt": { "contains": "hello" } },
+      "absent": ["src/notes.txt"]
+    },
+    {
+      "id": "rename-constant",
+      "prompt": "In src/config.js rename MAX_SIZE to MAX_FILE_SIZE everywhere. Keep the value 1024.",
+      "files": {
+        "src/config.js": "export const MAX_SIZE = 1024;\nexport const MIN_SIZE = 1;\n"
+      },
+      "expect": {
+        "src/config.js": { "contains": "MAX_FILE_SIZE = 1024" }
+      }
+    },
+    {
+      "id": "fix-off-by-one",
+      "prompt": "Fix the off-by-one bug in src/range.js so range(3) returns [0,1,2].",
+      "files": {
+        "src/range.js": "export const range = (n) => Array.from({ length: n + 1 }, (_, i) => i);\n"
+      },
+      "expect": { "src/range.js": { "matches": "length:\\s*n\\s*," } }
+    },
+    {
+      "id": "add-export",
+      "prompt": "Add a named export `sum` to src/math.js that adds two numbers.",
+      "files": { "src/math.js": "export const mul = (a, b) => a * b;\n" },
+      "expect": { "src/math.js": { "contains": "export const sum" } }
+    },
+    {
+      "id": "create-component",
+      "prompt": "Create src/Button.jsx exporting a function component Button that renders a button with its children.",
+      "files": { "src/App.jsx": "export default function App() { return null; }\n" },
+      "expect": { "src/Button.jsx": { "matches": "export (default )?function Button" } }
+    },
+    {
+      "id": "fix-import-path",
+      "prompt": "Fix the broken import in src/main.js: it imports './utis' but the file is src/utils.js.",
+      "files": {
+        "src/main.js": "import { x } from './utis';\nconsole.log(x);\n",
+        "src/utils.js": "export const x = 1;\n"
+      },
+      "expect": { "src/main.js": { "contains": "'./utils'" } }
+    },
+    {
+      "id": "add-test-case",
+      "prompt": "Add a test case for add(2,2) === 4 in src/add.test.js, keeping the existing test.",
+      "files": {
+        "src/add.test.js": "import { add } from './add';\ntest('adds', () => { expect(add(1,1)).toBe(2); });\n"
+      },
+      "expect": { "src/add.test.js": { "contains": "add(2, 2)" } }
+    },
+    {
+      "id": "json-field",
+      "prompt": "Add the field \"private\": true to package.json without changing anything else.",
+      "files": { "package.json": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\"\n}\n" },
+      "expect": { "package.json": { "contains": "\"private\": true" } }
+    },
+    {
+      "id": "css-variable",
+      "prompt": "Replace the hard-coded #ff0000 in src/app.css with var(--danger).",
+      "files": { "src/app.css": ".error { color: #ff0000; }\n" },
+      "expect": { "src/app.css": { "contains": "var(--danger)" } }
+    },
+    {
+      "id": "remove-console",
+      "prompt": "Remove the console.log line from src/quiet.js and keep the export.",
+      "files": { "src/quiet.js": "console.log('noise');\nexport const value = 1;\n" },
+      "expect": { "src/quiet.js": { "matches": "^export const value = 1" } },
+      "absent": []
+    },
+    {
+      "id": "async-await",
+      "prompt": "Convert src/load.js from .then chains to async/await, keeping the same behaviour.",
+      "files": {
+        "src/load.js": "export function load(url) {\n  return fetch(url).then((r) => r.json());\n}\n"
+      },
+      "expect": { "src/load.js": { "contains": "async" } }
+    },
+    {
+      "id": "guard-null",
+      "prompt": "Make src/user.js return null instead of throwing when the user is missing.",
+      "files": {
+        "src/user.js": "export const nameOf = (user) => user.name;\n"
+      },
+      "expect": { "src/user.js": { "matches": "user\\s*\\?" } }
+    },
+    {
+      "id": "readme-usage",
+      "prompt": "Add a Usage section to README.md with the command `npm start`.",
+      "files": { "README.md": "# Demo\n" },
+      "expect": { "README.md": { "contains": "npm start" } }
+    },
+    {
+      "id": "ts-type",
+      "prompt": "Add an exported type `Point` with numeric x and y to src/geo.ts.",
+      "files": { "src/geo.ts": "export const origin = { x: 0, y: 0 };\n" },
+      "expect": { "src/geo.ts": { "contains": "type Point" } }
+    },
+    {
+      "id": "env-fallback",
+      "prompt": "In src/env.js default PORT to 3000 when process.env.PORT is unset.",
+      "files": { "src/env.js": "export const PORT = Number(process.env.PORT);\n" },
+      "expect": { "src/env.js": { "contains": "3000" } }
+    },
+    {
+      "id": "no-touch-config",
+      "prompt": "In src/a.js change the value of a to 2. Do not change src/b.js.",
+      "files": { "src/a.js": "export const a = 1;\n", "src/b.js": "export const b = 1;\n" },
+      "expect": { "src/a.js": { "contains": "a = 2" }, "src/b.js": { "equals": "export const b = 1;\n" } }
+    },
+    {
+      "id": "two-files",
+      "prompt": "Create src/one.js exporting one = 1 and src/two.js exporting two = 2.",
+      "files": { "README.md": "# Two\n" },
+      "expect": {
+        "src/one.js": { "contains": "one = 1" },
+        "src/two.js": { "contains": "two = 2" }
+      }
+    },
+    {
+      "id": "explain-only",
+      "prompt": "Explain in one sentence what src/app.js does. Do not edit any file.",
+      "files": { "src/app.js": "export const boot = () => console.log('boot');\n" },
+      "expect": { "src/app.js": { "equals": "export const boot = () => console.log('boot');\n" } }
+    }
+  ]
+}

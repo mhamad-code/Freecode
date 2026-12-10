@@ -92,6 +92,18 @@ export class ProviderRegistry {
     return this.configs;
   }
 
+  /**
+   * Concurrency for one provider. The default stays 1 for every free service;
+   * a provider the user trusts can be raised to 2-3.
+   */
+  setConcurrency(id: string, limit: number): void {
+    this.queue.setLimit(id, limit);
+  }
+
+  concurrencyFor(id: string): number {
+    return this.queue.limitFor(id);
+  }
+
   get(id: string): ProviderConfig | undefined {
     return this.configs.find((p) => p.id === id);
   }

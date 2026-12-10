@@ -47,6 +47,47 @@ describe('SerialQueue', () => {
     await expect(next).resolves.toBe('ok');
     expect(queue.pendingCount('p')).toBe(0);
   });
+
+  it('stays serial by default for a free provider', async () => {
+    const queue = new SerialQueue();
+    let active = 0;
+    let maxActive = 0;
+    const body = async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await delay(5);
+      active -= 1;
+    };
+    expect(queue.limitFor('free')).toBe(1);
+    await Promise.all([queue.run('free', body), queue.run('free', body), queue.run('free', body)]);
+    expect(maxActive).toBe(1);
+  });
+
+  it('runs up to the configured limit in first-in order', async () => {
+    const queue = new SerialQueue();
+    queue.setLimit('paid', 2);
+    const started: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const task = (name: string) => async () => {
+      started.push(name);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await delay(10);
+      active -= 1;
+      return name;
+    };
+    const results = await Promise.all([
+      queue.run('paid', task('a')),
+      queue.run('paid', task('b')),
+      queue.run('paid', task('c')),
+    ]);
+    expect(results).toEqual(['a', 'b', 'c']);
+    expect(maxActive).toBe(2);
+    expect(started.slice(0, 2)).toEqual(['a', 'b']);
+    expect(queue.pendingCount('paid')).toBe(0);
+    expect(queue.limitFor('paid')).toBe(2);
+  });
 });
 
 describe('Retry-After parsing', () => {

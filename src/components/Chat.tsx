@@ -251,7 +251,7 @@ function CheckpointMarker({ turn }: { turn: AssistantTurn }) {
             onClick={() => setOpen(true)}
             className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--muted)] hover:text-[var(--text)] px-1"
           >
-            {t('chat.restore')}
+            {t('chat.undo')}
           </button>
         ) : null}
         <span className="h-px flex-1 border-t border-dashed" style={{ borderColor: 'var(--line-strong)' }} />

@@ -23,7 +23,12 @@ export interface ContextBreakdown {
   total: number;
   window: number;
   percent: number;
+  /** Input tokens the provider reported for the last request, when it did. */
+  reported?: number;
 }
+
+/** Above this share of the window a model-written summary is worth a request. */
+export const SUMMARY_THRESHOLD = 70;
 
 /**
  * Splits the exact context the model receives into the parts the user can act
@@ -44,9 +49,14 @@ export function contextBreakdown(
     const tools = snapshot.toolChars ?? 0;
     const messages = snapshot.messages;
     const systemOnly = Math.max(0, system - instructions);
-    const conversation = messages
+    const estimated = messages
       .filter((m) => m.role !== 'system')
       .reduce((sum, m) => sum + estimateTokens(m.text ?? ''), 0);
+    // A real token count from the provider beats the 4-chars heuristic; the
+    // non-message parts are still estimated and subtracted from it.
+    const reported = snapshot.lastUsage?.inTok ?? 0;
+    const conversation =
+      reported > 0 ? Math.max(0, reported - systemOnly - tools - instructions) : estimated;
     const toolMessages = messages.filter((m) => m.role === 'tool');
     largest = toolMessages
       .map((m) => ({ tool: m.toolCallId ?? 'tool', tokens: estimateTokens(m.text ?? '') }))
@@ -76,6 +86,7 @@ export function contextBreakdown(
     total,
     window,
     percent: window > 0 ? Math.min(100, Math.round((total / window) * 100)) : 0,
+    reported: snapshot?.lastUsage?.inTok,
   };
 }
 

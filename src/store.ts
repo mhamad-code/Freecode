@@ -37,7 +37,9 @@ import { saveSkills, skillPromptList } from './lib/skills';
 import { parseMcpServersJson, readMcpHeader, saveMcpHeader, testMcpServer } from './lib/mcp';
 import type { SiteTemplateDef } from './lib/templates';
 import { collectInstructions } from './lib/instructions';
-import { buildSummary, historyForModel } from './lib/contextWindow';
+import { buildSummary, contextBreakdown, historyForModel, SUMMARY_THRESHOLD } from './lib/contextWindow';
+import { allowRule, canRemember, ruleFromPermission, ruleKey, rulesFor } from './lib/agentRules';
+import { recordWrite } from './lib/projectIndex';
 import { parseCommand } from './lib/commands';
 import { EMPTY_GIT, EMPTY_USAGE } from './lib/empty';
 import { INTEGRATION_CATALOG } from './lib/integrations';
@@ -98,6 +100,11 @@ export interface Settings {
   accent: string;
   /** Compact (default) or Comfortable (×1.1) interface scale. */
   interfaceSize: 'compact' | 'comfortable';
+  /**
+   * Optional model per sub-agent role. Missing means "use the composer model",
+   * which is the default for every role.
+   */
+  roleModels: Partial<Record<'finder' | 'planner' | 'reviewer', string>>;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -249,6 +256,12 @@ interface AppStore {
   lang: Lang;
   setTheme: (id: string) => void;
   setLang: (l: Lang) => void;
+  /** The plan recorded by plan_propose; shown in the Plan panel. */
+  agentPlan: { text: string; at: number } | null;
+  setAgentPlan: (text: string) => void;
+  /** The status recorded by mission_update. */
+  missionState: { status: string; progress?: string; at: number } | null;
+  setMissionState: (state: { status: string; progress?: string }) => void;
   settings: Settings;
   setSetting: <K extends keyof Settings>(k: K, v: Settings[K]) => void;
   resetSettings: () => void;
@@ -389,7 +402,7 @@ interface AppStore {
   contextOpen: boolean;
   setContextOpen: (open: boolean) => void;
   /** Locally summarizes earlier messages for the model (never deletes them). */
-  compactSession: () => void;
+  compactSession: () => Promise<void>;
   clearCompaction: () => void;
   mcp: McpServer[];
   toggleMcp: (id: string) => void;
@@ -463,6 +476,10 @@ export const useStore = create<AppStore>((set, get) => ({
     localStorage.setItem('fc.lang', l);
     set({ lang: l });
   },
+  agentPlan: null,
+  setAgentPlan: (text) => set({ agentPlan: { text, at: Date.now() } }),
+  missionState: null,
+  setMissionState: (state) => set({ missionState: { ...state, at: Date.now() } }),
   settings: {
     advancedMode: true,
     sendEnter: true,
@@ -478,6 +495,7 @@ export const useStore = create<AppStore>((set, get) => ({
     reduceMotion: false,
     accent: '',
     interfaceSize: 'compact',
+    roleModels: {},
   },
   setSetting: (k, v) =>
     set((s) => ({ settings: { ...s.settings, [k]: v } })),
@@ -957,6 +975,12 @@ export const useStore = create<AppStore>((set, get) => ({
     const turn = session ? lastAssistant(session) : undefined;
     if (!session || !turn || !turn.permission) return;
     const perm = turn.permission;
+    // "Allow always" stores the real rule key for this chat session, so the
+    // next call with the same tool and target is not asked again.
+    if (decision === 'allow-always' && canRemember(perm.risk)) {
+      const key = ruleFromPermission(perm);
+      if (key) allowRule(session.id, key);
+    }
     set((s) => ({
       sessions: patchTurn(s.sessions, session.id, turn.id, (t) => {
         if (t.permission) t.permission.decision = decision;
@@ -1236,6 +1260,7 @@ export const useStore = create<AppStore>((set, get) => ({
     set((s) => {
       if (s.fileContents[path] === contents) return {};
       void syncFile(path, contents);
+      recordWrite(s.activeSessionId, path, contents);
       const known = s.fileContents[path] !== undefined;
       const next = { ...s.fileContents, [path]: contents };
       return {
@@ -1597,7 +1622,7 @@ export const useStore = create<AppStore>((set, get) => ({
   setActiveSkill: (activeSkill) => set({ activeSkill }),
   contextOpen: false,
   setContextOpen: (contextOpen) => set({ contextOpen }),
-  compactSession: () => {
+  compactSession: async () => {
     const state = get();
     const session = state.sessions.find((s) => s.id === state.activeSessionId);
     if (!session) return;
@@ -1609,7 +1634,22 @@ export const useStore = create<AppStore>((set, get) => ({
       state.toast(translate(state.lang, 'slash.nothingToCompact'));
       return;
     }
-    const text = buildSummary(session.messages);
+    let text = buildSummary(session.messages);
+    // Past ~70% of the window a model-written summary is worth one request;
+    // the deterministic summary stays as the fallback on any failure.
+    const lastTurn = [...session.messages]
+      .reverse()
+      .find((m): m is AssistantMessage => m.kind === 'assistant' && Boolean(m.turn.context));
+    const percent = contextBreakdown(lastTurn?.turn.context).percent;
+    if (percent >= SUMMARY_THRESHOLD && !isMockMode()) {
+      const { summarizeConversation } = await import('./lib/agentClient.local');
+      const written = await summarizeConversation({
+        messages: session.messages,
+        lang: state.lang,
+        model: session.model,
+      });
+      if (written) text = written;
+    }
     set((s) => ({
       sessions: s.sessions.map((x) =>
         x.id === session.id
@@ -1910,11 +1950,48 @@ function toHistory(
   return historyForModel(messages, compaction, plainHistory);
 }
 
+/** Tool summaries are capped per turn and across the whole history. */
+const TURN_TOOL_CHARS = 900;
+const HISTORY_TOOL_CHARS = 12_000;
+
+/** `tool target [ok|error]: result`, one line per call, result truncated. */
+function turnToolSummary(turn: AssistantTurn): string {
+  const lines = turn.blocks
+    .flatMap((block) => (block.type === 'group' ? block.group.actions : []))
+    .map((action) => {
+      const status = action.ok === false ? 'error' : 'ok';
+      const result = (action.result ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      const label = action.sub ? `${action.sub}:${action.label}` : action.label;
+      const target = action.value ? ` ${action.value}` : '';
+      return `- ${label}${target} [${status}]${result ? `: ${result}` : ''}`;
+    })
+    .filter(Boolean);
+  const text = lines.slice(0, 20).join('\n');
+  return text.length > TURN_TOOL_CHARS ? `${text.slice(0, TURN_TOOL_CHARS)}\n…` : text;
+}
+
+/**
+ * The history the model sees: every user message, and per turn the final
+ * answer plus a compact list of what the tools actually did.
+ */
 function plainHistory(messages: Message[]): ChatMessage[] {
   const out: ChatMessage[] = [];
+  let toolBudget = HISTORY_TOOL_CHARS;
   for (const message of messages) {
-    if (message.kind === 'user') out.push({ role: 'user', text: message.text });
-    else if (message.turn.final) out.push({ role: 'assistant', text: message.turn.final });
+    if (message.kind === 'user') {
+      out.push({ role: 'user', text: message.text });
+      continue;
+    }
+    const parts: string[] = [];
+    if (message.turn.final) parts.push(message.turn.final);
+    if (toolBudget > 0) {
+      const tools = turnToolSummary(message.turn);
+      if (tools) {
+        parts.push(`Tools used:\n${tools}`);
+        toolBudget -= tools.length;
+      }
+    }
+    if (parts.length) out.push({ role: 'assistant', text: parts.join('\n\n') });
   }
   return out;
 }
@@ -1978,6 +2055,8 @@ async function runLive(
       instructions: collectInstructions(get().fileContents, get().globalInstructions).text,
       skills: skillPromptList(get().skills),
       mcp: get().mcp,
+      allowedRules: rulesFor(sid),
+      roleModels: get().settings.roleModels,
       skillBody: (() => {
         const skill = get().skills.find((s) => s.id === get().activeSkill && s.enabled);
         return skill ? { name: skill.name, body: skill.body ?? '' } : undefined;
@@ -2002,6 +2081,7 @@ async function runLive(
         if (!alive()) return 'deny';
         const perm: Permission = {
           id: uid(),
+          tool: req.tool,
           action: `${req.tool} ${String(req.args.path ?? req.args.command ?? '')}`.trim(),
           command: typeof req.args.command === 'string' ? req.args.command : undefined,
           path: typeof req.args.path === 'string' ? req.args.path : undefined,
@@ -2026,30 +2106,48 @@ async function runLive(
         const decision = await new Promise<'allow-once' | 'allow-always' | 'deny'>((resolve) =>
           permissionWaiters.set(perm.id, resolve),
         );
+        if (decision === 'allow-always' && canRemember(req.risk)) {
+          allowRule(sid, ruleKey(req.tool, req.args));
+        }
         return decision === 'deny' ? 'deny' : 'allow';
       },
       onEvent: (event) => {
         if (!alive()) return;
         if (event.type === 'text') {
-          pushText(event.text);
+          // A sub-agent's own narration stays out of the main answer; its
+          // findings arrive as the tool result.
+          if (!event.sub) pushText(event.text);
         } else if (event.type === 'tool_start') {
-          const id = uid();
-          groupId = id;
           const kind: ToolKind = /write|edit/.test(event.name) ? 'edit' : 'read';
           const target = String(
             event.args.path ?? event.args.pattern ?? event.args.command ?? '',
           ).trim();
+          const label = event.sub ? `${event.sub} · ${event.name}` : event.name;
+          const sub = event.sub;
+          const parentId = sub ? groupId : null;
           set((s) => ({
             sessions: patchTurn(s.sessions, sid, turnId, (t) => {
+              const parent = parentId ? t.blocks.find((b) => b.id === parentId) : undefined;
+              if (parent && parent.type === 'group') {
+                parent.group.actions.push({
+                  id: `${parent.id}-${parent.group.actions.length}`,
+                  kind,
+                  label,
+                  value: target,
+                  status: 'running',
+                  sub,
+                });
+                return;
+              }
+              const id = uid();
+              groupId = id;
               t.blocks.push({
                 type: 'group',
                 id,
                 group: {
                   id,
                   done: false,
-                  actions: [
-                    { id: `${id}-0`, kind, label: event.name, value: target, status: 'running' },
-                  ],
+                  actions: [{ id: `${id}-0`, kind, label, value: target, status: 'running', sub }],
                 },
               });
             }),
@@ -2059,9 +2157,15 @@ async function runLive(
             sessions: patchTurn(s.sessions, sid, turnId, (t) => {
               const block = t.blocks.find((b) => b.id === groupId);
               if (block && block.type === 'group') {
-                const action = block.group.actions[block.group.actions.length - 1];
-                if (action) action.status = 'done';
-                block.group.done = true;
+                const action =
+                  [...block.group.actions].reverse().find((a) => a.status === 'running') ??
+                  block.group.actions[block.group.actions.length - 1];
+                if (action) {
+                  action.status = 'done';
+                  action.ok = event.ok;
+                  action.result = event.result.slice(0, 300);
+                }
+                if (!event.sub) block.group.done = true;
               }
             }),
           }));
