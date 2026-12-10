@@ -30,6 +30,7 @@ import { useI18n } from '../lib/i18n';
 import { buildFilesZip, downloadArchive } from '../lib/archive';
 import { Btn, IBtn, Kbd, Menu, MenuItem, Segmented } from './ui';
 import { downloadChat } from '../lib/chatExport';
+import { projectPath } from '../lib/projects';
 
 /* ------------------------------- top bar ------------------------------- */
 export function TopBar() {
@@ -50,9 +51,13 @@ export function TopBar() {
   const toast = useStore((s) => s.toast);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
-  const navigateHome = () => navigate('/');
+  const projectId = useStore((s) => s.projectId);
+  const projectList = useStore((s) => s.projects);
+  const newProject = useStore((s) => s.newProject);
+  const navigateHome = () => navigate(projectPath(useStore.getState().projectId) || '/');
   const activeSession = sessions.find((s) => s.id === activeId);
   const projects = Array.from(new Set(sessions.map((s) => s.project).filter(Boolean)));
+  const currentProject = projectList.find((p) => p.id === projectId);
 
   /** One chat as a Markdown file: readable outside Freecode, no secrets. */
   const exportChat = (s: Parameters<typeof downloadChat>[0]) => {
@@ -75,6 +80,42 @@ export function TopBar() {
           ]}
         />
       </div>
+      <Menu
+        width={250}
+        trigger={
+          <button
+            type="button"
+            className="chip h-8 gap-1.5 max-w-[190px] text-[13.5px]"
+            aria-label={t('project.switch')}
+          >
+            <Folder size={15} className="flex-none" />
+            <span className="truncate" dir="auto">
+              {currentProject?.name ?? t('project.switch')}
+            </span>
+            <ChevronDown size={13} className="flex-none" />
+          </button>
+        }
+      >
+        <div className="drawer-group-label ps-2.5">{t('project.switch')}</div>
+        {projectList.map((project) => (
+          <MenuItem
+            key={project.id}
+            icon={project.id === projectId ? <Folder size={14} /> : undefined}
+            onClick={() => navigate(projectPath(project.id))}
+          >
+            <span dir="auto">{project.name}</span>
+          </MenuItem>
+        ))}
+        <div className="my-1 h-px" style={{ background: 'var(--line)' }} />
+        <MenuItem
+          icon={<Plus size={15} />}
+          onClick={() => {
+            void newProject().then((id) => navigate(projectPath(id)));
+          }}
+        >
+          {t('project.new')}
+        </MenuItem>
+      </Menu>
       <div className="ftabs">
         {sessions.map((s) => {
           const active = s.id === activeId;
@@ -347,7 +388,7 @@ export function CommandPalette() {
       group: t('palette.sessions'),
       label: s.title,
       icon: <MessageCircle size={17} />,
-      run: () => { setActive(s.id); navigate('/'); },
+      run: () => { setActive(s.id); navigate(projectPath(useStore.getState().projectId) || '/'); },
     }));
     const flatten = (nodes: typeof projectFiles): string[] =>
       nodes.flatMap((node) => (node.type === 'dir' ? flatten(node.children ?? []) : [node.path]));
@@ -358,7 +399,7 @@ export function CommandPalette() {
         group: t('palette.files'),
         label: f,
         icon: <Files size={17} />,
-        run: () => { openTool('editor', f); navigate('/'); },
+        run: () => { openTool('editor', f); navigate(projectPath(useStore.getState().projectId) || '/'); },
       }));
     const settings: PaletteItem[] = ['general', 'appearance', 'usage', 'skills', 'project', 'keyboard'].map((s) => ({
       id: `st-${s}`,

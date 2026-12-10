@@ -49,6 +49,8 @@ export interface AskRequest {
 
 export interface LiveTurnOptions {
   sessionId: string;
+  /** The project that owns the files; the project FS is keyed by this id. */
+  projectId?: string;
   text: string;
   mode: 'build' | 'plan' | 'mission' | 'skills';
   lang: Lang;
@@ -139,7 +141,7 @@ export async function runLiveTurn(opts: LiveTurnOptions): Promise<{ text: string
   } else if (replyOnly) {
     opts.onEvent({ type: 'banner', text: translate(opts.lang, 'model.replyOnly') });
   }
-  const fs = await projectFsFor(opts.sessionId);
+  const fs = await projectFsFor(opts.projectId ?? opts.sessionId);
   await mountProjectFiles(fs, opts.files ?? {});
   const guard = new WriteGuard();
   const io = { fs, guard };
@@ -299,8 +301,9 @@ const RUNNABLE = new Set(['node', 'npm', 'npx']);
       run: async (args) => {
         const query = String(args.query ?? '').trim();
         if (!query) throw new Error('A symbol name is required.');
-        const index = getIndex(opts.sessionId) ?? buildIndex(await readAll());
-        setIndex(opts.sessionId, index);
+        const indexKey = opts.projectId ?? opts.sessionId;
+        const index = getIndex(indexKey) ?? buildIndex(await readAll());
+        setIndex(indexKey, index);
         const hits = findSymbols(index, query);
         return hits.length ? JSON.stringify(hits) : `No symbol matches "${query}".`;
       },

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Archive,
@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
+import { projectPath } from '../lib/projects';
 import { THEMES } from '../themes/registry';
 import { Btn, Dialog, IBtn, Input, Menu, MenuItem, Segmented, Tip } from './ui';
 import { NotificationCenter } from './NotificationCenter';
@@ -211,7 +212,6 @@ export function Drawer() {
   const activeId = useStore((s) => s.activeSessionId);
   const setActive = useStore((s) => s.setActiveSession);
   const newSession = useStore((s) => s.newSession);
-  const setSessionProject = useStore((s) => s.setSessionProject);
   const toggleArchive = useStore((s) => s.toggleArchiveSession);
   const streak = useStore((s) => s.usage.streak);
   const heat = useStore((s) => s.usage.heat);
@@ -254,10 +254,10 @@ export function Drawer() {
     };
   }, [open, setDrawer]);
 
-  const projects = useMemo(
-    () => Array.from(new Set(sessions.map((s) => s.project).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
-    [sessions],
-  );
+  const projectList = useStore((s) => s.projects);
+  const currentProjectId = useStore((s) => s.projectId);
+  const createNewProject = useStore((s) => s.newProject);
+  const renameProject = useStore((s) => s.renameProject);
   const visible = sessions.filter((s) => !s.archived);
   const unassigned = visible.filter((s) => !s.project).sort((a, b) => b.updatedAt - a.updatedAt);
   const today = new Date();
@@ -288,17 +288,15 @@ export function Drawer() {
   const title = (s: { title: string }) => (s.title === 'New chat' ? t('tab.newChat') : s.title);
   const openChat = (id: string) => {
     setActive(id);
-    navigate('/');
+    navigate(projectPath(useStore.getState().projectId) || '/');
   };
 
-  const createProject = () => {
+  const createProject = async () => {
     const name = newName.trim();
-    if (!name) return;
-    const id = newSession();
-    setSessionProject(id, name);
+    const id = await createNewProject(name || undefined);
     setNewOpen(false);
     setNewName('');
-    navigate('/');
+    navigate(projectPath(id));
   };
 
   const chatRow = (s: (typeof sessions)[number]) => (
@@ -393,7 +391,7 @@ export function Drawer() {
 
           {projectsOpen ? (
             <div className="mt-1">
-              {projects.length === 0 ? (
+              {projectList.length === 0 ? (
                 <button
                   type="button"
                   onClick={() => setNewOpen(true)}
@@ -404,17 +402,28 @@ export function Drawer() {
                   {t('drawer.emptyProjects')}
                 </button>
               ) : (
-                projects.map((p) => {
+                projectList.map((project) => {
+                  const p = project.name;
                   const chats = visible.filter((s) => s.project === p).sort((a, b) => b.updatedAt - a.updatedAt);
-                  const isOpen = !collapsed[p];
+                  const isOpen = !collapsed[project.id];
+                  const current = project.id === currentProjectId;
                   return (
-                    <div key={p} className="mt-0.5">
-                      <div className="flex items-center gap-1 rounded-[10px] px-1.5" style={{ minHeight: 36 }}>
+                    <div key={project.id} className="mt-0.5">
+                      <div className="flex items-center gap-1 rounded-[10px] px-1.5" style={{ minHeight: 36, background: current ? 'var(--hover)' : undefined }}>
                         <button
                           type="button"
                           aria-expanded={isOpen}
-                          onClick={() => setCollapsed((c) => ({ ...c, [p]: isOpen }))}
+                          onClick={() => setCollapsed((c) => ({ ...c, [project.id]: isOpen }))}
+                          className="grid place-items-center flex-none w-5 h-9 text-[var(--faint)]"
+                          aria-label={isOpen ? t('common.collapse') : t('common.expand')}
+                        >
+                          <ChevronDown size={13} style={{ transform: isOpen ? undefined : 'rotate(-90deg)', transition: 'transform .18s' }} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { navigate(projectPath(project.id)); setDrawer(false); }}
                           className="flex items-center gap-2 flex-1 min-w-0 h-9 text-start"
+                          aria-current={current ? 'page' : undefined}
                         >
                           <Folder size={16} className="text-[var(--muted)] flex-none" />
                           <span className="text-[14px] truncate" dir="auto">{p}</span>
@@ -431,9 +440,11 @@ export function Drawer() {
                           <MenuItem
                             icon={<SquarePen size={15} />}
                             onClick={() => {
-                              const id = newSession();
-                              setSessionProject(id, p);
-                              navigate('/');
+                              void (async () => {
+                                await useStore.getState().openProject(project.id);
+                                newSession();
+                                navigate(projectPath(project.id));
+                              })();
                             }}
                           >
                             {t('drawer.newChat')}
@@ -441,7 +452,7 @@ export function Drawer() {
                           <MenuItem
                             icon={<Pencil size={15} />}
                             onClick={() => {
-                              setRenaming(p);
+                              setRenaming(project.id);
                               setRenameDraft(p);
                             }}
                           >
@@ -452,7 +463,7 @@ export function Drawer() {
                           label={t('sessionmenu.rename')}
                           style={{ width: 26, height: 26 }}
                           onClick={() => {
-                            setRenaming(p);
+                            setRenaming(project.id);
                             setRenameDraft(p);
                           }}
                         >
@@ -542,9 +553,7 @@ export function Drawer() {
               onClick={() => {
                 const old = renaming;
                 const next = renameDraft.trim();
-                if (old) {
-                  for (const s of sessions) if (s.project === old) setSessionProject(s.id, next);
-                }
+                if (old && next) renameProject(old, next);
                 setRenaming(null);
               }}
             >

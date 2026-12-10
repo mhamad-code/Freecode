@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   MoreHorizontal,
   Check,
@@ -129,6 +130,34 @@ function GeneralTab() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirm, setConfirm] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const permissionOptions = [
+    {
+      id: 'ask',
+      label: t('settings.permissionAskEvery'),
+      description: t('settings.permissionAskDesc'),
+    },
+    {
+      id: 'risky',
+      label: t('settings.permissionRisky'),
+      description: t('settings.permissionRiskyDesc'),
+    },
+    {
+      id: 'allow-all',
+      label: t('settings.permissionAll'),
+      description: t('settings.permissionAllDesc'),
+    },
+    // Read-only is not offered as a new choice, but an existing profile stays
+    // readable and selectable instead of silently changing mode.
+    ...(settings.permissionMode === 'read-only'
+      ? [
+          {
+            id: 'read-only',
+            label: t('settings.permissionReadOnly'),
+            description: t('settings.permissionReadOnlyDesc'),
+          },
+        ]
+      : []),
+  ];
 
   const doExport = async () => {
     const st = useStore.getState();
@@ -255,20 +284,56 @@ function GeneralTab() {
       </div>
 
       <div className="mb-4">
-        <SectionTitle icon={<Shield size={18} />} title={t('settings.agentPermissions')} />
+        <SectionTitle
+          icon={<Shield size={18} />}
+          title={t('settings.permissions')}
+          help={t('settings.permissionsHint')}
+        />
         <SettingCard>
-          <Row label={t('composer.permissionAsk')} hint={t('settings.permissionHint')}>
-            <Select
-              value={settings.permissionMode}
-              options={[
-                { value: 'ask', label: t('settings.permissionAskEvery') },
-                { value: 'risky', label: t('settings.permissionRisky') },
-                { value: 'allow-all', label: t('settings.permissionAll') },
-                { value: 'read-only', label: t('settings.permissionReadOnly') },
-              ]}
-              onChange={(v) => set('permissionMode', v)}
-            />
-          </Row>
+          <div
+            className="py-3 flex flex-col gap-2"
+            role="radiogroup"
+            aria-label={t('settings.permissions')}
+          >
+            {permissionOptions.map((option) => {
+              const selected = settings.permissionMode === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => set('permissionMode', option.id)}
+                  className="text-start rounded-xl px-3 py-2.5"
+                  style={{
+                    border: `1px solid ${selected ? 'var(--accent)' : 'var(--line)'}`,
+                    background: selected
+                      ? 'color-mix(in srgb, var(--accent) 8%, transparent)'
+                      : undefined,
+                  }}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="text-[15px] font-semibold">{option.label}</span>
+                    {selected ? <Badge tone="accent">{t('settings.inUse')}</Badge> : null}
+                  </div>
+                  <p className="hint mt-0.5">{option.description}</p>
+                </button>
+              );
+            })}
+          </div>
+          {settings.permissionMode === 'allow-all' ? (
+            <div
+              className="mb-3 flex items-start gap-2 rounded-xl px-3 py-2 text-[13px]"
+              role="alert"
+              style={{
+                border: '1px solid color-mix(in srgb, var(--warning) 55%, transparent)',
+                background: 'color-mix(in srgb, var(--warning) 10%, transparent)',
+              }}
+            >
+              <AlertTriangle size={16} style={{ color: 'var(--warning)', marginTop: 2, flex: 'none' }} />
+              <span>{t('settings.permissionAllWarning')}</span>
+            </div>
+          ) : null}
           <div className="py-3.5">
             <div className="text-[var(--fs-body)]">{t('settings.alwaysAllowed')}</div>
             <p className="hint">{t('settings.alwaysAllowedHint')}</p>

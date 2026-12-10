@@ -1,6 +1,11 @@
 export type Risk = 'low' | 'medium' | 'high';
 export type PermissionMode = 'ask' | 'risky' | 'allow-all' | 'read-only';
 export type Decision = 'allow' | 'ask' | 'deny';
+/**
+ * What the tool does. Edits and commands both use the `medium` risk level, so
+ * the mode cannot tell them apart from the risk alone.
+ */
+export type ToolCategory = 'edit' | 'command' | 'other';
 
 const LOW = /^(ls|cat|pwd|head|tail|wc|find|grep|rg|which|echo|node\s+-v|npm\s+-v|pnpm\s+-v|yarn\s+-v|git\s+(status|diff|log|show|branch|remote -v|rev-parse))\b/;
 const MEDIUM = /^(npm\s+(install|ci|run|test)|pnpm\s+(install|add|run|test)|yarn\s+(install|add|run|test)|npx\s+(vite|tsc|vitest)|vite\s+build|tsc|vitest|prettier|eslint|mkdir|touch|cp|mv|rm(?!\s+-rf)|git\s+(add|commit|checkout|switch|merge|rebase|stash|restore))\b/;
@@ -47,20 +52,28 @@ export function normalizeRule(command: string): string {
   return command.trim().replace(/\s+/g, ' ');
 }
 
+/**
+ * Three user-facing modes:
+ *  - `ask`       ask for every edit and every command;
+ *  - `risky`     allow file edits, ask for commands and risky actions;
+ *  - `allow-all` ask for nothing (a high-risk action still asks).
+ * `read-only` is kept for the sub-agents and older profiles.
+ */
 export function decide(
   mode: PermissionMode,
   risk: Risk,
-  opts: { hasRule?: boolean; untrustedContent?: boolean } = {},
+  opts: { hasRule?: boolean; untrustedContent?: boolean; category?: ToolCategory } = {},
 ): Decision {
+  const category = opts.category ?? 'other';
   if (mode === 'read-only') return risk === 'low' ? 'allow' : 'deny';
   if (risk === 'low') return 'allow';
+  // Full access asks for nothing; untrusted content is the only exception.
+  if (mode === 'allow-all') return opts.untrustedContent ? 'ask' : 'allow';
   if (risk === 'high') return 'ask';
-  if (mode === 'allow-all') {
-    if (opts.untrustedContent) return 'ask';
-    return 'allow';
-  }
-  if (mode === 'risky') return opts.hasRule ? 'allow' : 'ask';
-  return opts.hasRule ? 'allow' : 'ask';
+  // "Allow always" covers an edit or a command the user already approved.
+  if (opts.hasRule) return 'allow';
+  if (mode === 'risky') return category === 'edit' ? 'allow' : 'ask';
+  return 'ask';
 }
 
 /** Always-allow is never offered for high-risk or open-ended commands. */

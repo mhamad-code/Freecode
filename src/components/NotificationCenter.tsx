@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowUpRight, Bell, Check, CheckCheck, CircleAlert, Cloc
 import clsx from 'clsx';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
+import { projectPath } from '../lib/projects';
 import { Popover } from './Popover';
 import type { AppNotification, NotificationKind } from '../lib/notifications';
 
@@ -72,7 +73,7 @@ export function NotificationCenter() {
     setOpen(false);
     if (n.sessionId) {
       setActive(n.sessionId);
-      navigate('/');
+      navigate(projectPath(useStore.getState().projectId) || '/');
       return;
     }
     if (n.href) navigate(n.href);

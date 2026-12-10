@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
 import { applyTheme } from '../themes/registry';
@@ -15,6 +15,7 @@ import Support from '../pages/Support';
 import Chats from '../pages/Chats';
 import Privacy from '../pages/Privacy';
 import About from '../pages/About';
+import { projectPath } from '../lib/projects';
 
 function useApplyTheme() {
   const themeId = useStore((s) => s.themeId);
@@ -151,11 +152,80 @@ function SettingsRoute() {
   return <Settings tab={tab} />;
 }
 
+/** Shown for the moment a project takes to load; never the old project. */
+function BootScreen() {
+  const { t } = useI18n();
+  return (
+    <div className="h-full grid place-items-center gap-3" role="status" aria-live="polite">
+      <div className="flex items-center gap-2 text-[15px] text-[var(--muted)]">
+        <span className="spinner accent" />
+        {t('project.loading')}
+      </div>
+    </div>
+  );
+}
+
+/** `/` keeps working: it sends the user to the last project (or a new one). */
+function ProjectGate() {
+  const navigate = useNavigate();
+  const projectId = useStore((s) => s.projectId);
+  const loadedProjectId = useStore((s) => s.loadedProjectId);
+  const newProject = useStore((s) => s.newProject);
+  useEffect(() => {
+    let alive = true;
+    if (loadedProjectId) {
+      navigate(projectPath(loadedProjectId), { replace: true });
+      return () => {
+        alive = false;
+      };
+    }
+    if (projectId) {
+      navigate(projectPath(projectId), { replace: true });
+      return () => {
+        alive = false;
+      };
+    }
+    void newProject().then((id) => {
+      if (alive) navigate(projectPath(id), { replace: true });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [loadedProjectId, projectId, navigate, newProject]);
+  return <BootScreen />;
+}
+
+/** One project at `/p/:projectId`; a change in the URL swaps all its state. */
+function ProjectView() {
+  const params = useParams();
+  const routeId = params.projectId ?? '';
+  const projectId = useStore((s) => s.projectId);
+  const loadedProjectId = useStore((s) => s.loadedProjectId);
+  const openProject = useStore((s) => s.openProject);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setFailed(false);
+    void openProject(routeId).then((ok) => {
+      if (alive && !ok) setFailed(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [routeId, openProject]);
+
+  if (failed) return <Navigate to="/" replace />;
+  if (loadedProjectId !== routeId || projectId !== routeId) return <BootScreen />;
+  return <Workspace />;
+}
+
 function Inner() {
   const navigate = useNavigate();
   return (
     <Routes>
-      <Route path="/" element={<Workspace />} />
+      <Route path="/" element={<ProjectGate />} />
+      <Route path="/p/:projectId" element={<ProjectView />} />
       <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
       <Route path="/settings/*" element={<SettingsRoute />} />
       <Route path="/chats" element={<Chats />} />

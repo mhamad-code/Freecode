@@ -52,7 +52,14 @@ const seedTurn = (checkpointId: string, turnId: string) => {
 beforeEach(() => {
   bridge.removeProjectFiles.mockClear();
   clearCheckpoints();
-  useStore.setState({ files: [], fileContents: {}, openFilePath: null });
+  // The agent's project FS is keyed by the project id, not the chat session.
+  useStore.setState({
+    projectId: 'proj-1',
+    loadedProjectId: 'proj-1',
+    files: [],
+    fileContents: {},
+    openFilePath: null,
+  });
 });
 
 describe('restoring a checkpoint and the agent project FS', () => {
@@ -61,7 +68,7 @@ describe('restoring a checkpoint and the agent project FS', () => {
     useStore.getState().saveFile('index.html', '<h1>before</h1>');
     const checkpoint = captureCheckpoint('x', 'Before this message', useStore.getState().fileContents);
     seedTurn(checkpoint.id, 't1');
-    const sid = useStore.getState().activeSessionId;
+    const projectId = useStore.getState().projectId;
 
     useStore.getState().writeProjectFile('index.html', '<h1>after</h1>');
     useStore.getState().writeProjectFile('notes.md', 'written by the agent');
@@ -71,7 +78,10 @@ describe('restoring a checkpoint and the agent project FS', () => {
     await Promise.resolve();
 
     expect(bridge.removeProjectFiles).toHaveBeenCalledTimes(1);
-    expect(bridge.removeProjectFiles).toHaveBeenCalledWith(sid, ['notes.md', 'src/extra/new.ts']);
+    expect(bridge.removeProjectFiles).toHaveBeenCalledWith(projectId, [
+      'notes.md',
+      'src/extra/new.ts',
+    ]);
   });
 
   it('does not touch ProjectFS when only the conversation is restored', async () => {

@@ -8,12 +8,27 @@ import {
 } from './checkpoints';
 import { useStore, type Settings } from '../store';
 import { PROFILE_ID } from './profile';
+import {
+  META_STORE,
+  PROFILE_KEY,
+  PROFILE_RECORD_VERSION,
+  attachDatabase,
+  buildProjectSnapshot,
+  isProfileRecord,
+  isProjectSnapshot,
+  normalizeSessions,
+  persistBackend,
+  readProfileRecord,
+  readProjectSnapshot,
+  type ProjectSnapshot,
+} from './profileStore';
+import { newProjectMeta, type ProjectMeta } from './projects';
 
-/** The device-local profile: one browser, one project list, one history. */
 export { PROFILE_ID };
+export { attachDatabase, setPersistBackend, persistBackend, migrateLegacy, projectKey, LEGACY_KEY, META_STORE, PROFILE_KEY, PROFILE_RECORD_VERSION, PROJECT_SNAPSHOT_VERSION } from './profileStore';
+export type { PersistBackend, ProfileRecord, ProjectSnapshot } from './profileStore';
+/** The single-profile snapshot format used before projects existed. */
 export const SNAPSHOT_VERSION = 1;
-const META_STORE = 'meta';
-const META_KEY = 'profile';
 const SAVE_DELAY_MS = 800;
 
 export interface ProfileSnapshot {
@@ -40,6 +55,9 @@ export interface SnapshotSource {
   gitRepo?: GitRepo;
   gitIndex?: Record<string, string | null>;
   gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
+  openFilePath?: string | null;
+  toolTabs?: { id: string; kind: string; title: string; path?: string }[];
+  activeToolId?: string;
 }
 
 export function buildSnapshot(source: SnapshotSource): ProfileSnapshot {
@@ -58,41 +76,14 @@ export function buildSnapshot(source: SnapshotSource): ProfileSnapshot {
   };
 }
 
+export { buildProjectSnapshot };
+export type { SnapshotSource as ProjectSnapshotSource };
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const isSession = (value: unknown): value is Session =>
   isRecord(value) && typeof value.id === 'string' && Array.isArray(value.messages);
-
-/** A running turn cannot survive a reload: it becomes a resumable turn. */
-function normalizeSessions(sessions: Session[]): Session[] {
-  return sessions.filter(isSession).map((session) => {
-    const idle = session.status === 'running' || session.status === 'waiting';
-    return {
-      ...session,
-      queued: Array.isArray(session.queued) ? session.queued : [],
-      status: idle ? 'idle' : session.status,
-      messages: session.messages.map((message) => {
-        if (message.kind !== 'assistant' || !message.turn.running) return message;
-        return {
-          ...message,
-          turn: {
-            ...message.turn,
-            running: false,
-            // An interrupted turn stays open: its resume card is inside this
-            // section, and a collapsed section cannot be clicked.
-            collapsed: !message.turn.agent,
-            permission: undefined,
-            // The saved agent messages let the user continue instead of
-            // starting the turn over; finished tools are never re-run.
-            interrupted: Boolean(message.turn.agent),
-            durationMs: message.turn.durationMs ?? Date.now() - message.turn.startedAt,
-          },
-        };
-      }),
-    };
-  });
-}
 
 function isCheckpoint(value: unknown): value is Checkpoint {
   return (
@@ -115,12 +106,16 @@ export function isProfileSnapshot(value: unknown): value is ProfileSnapshot {
   return true;
 }
 
+/**
+ * The old single-profile read/write pair. Only the migration and its test use
+ * them now; the app saves per project.
+ */
 export async function saveProfile(db: KeyValueDB, snapshot: ProfileSnapshot): Promise<void> {
-  await db.put(META_STORE, snapshot, META_KEY);
+  await db.put(META_STORE, snapshot, PROFILE_KEY);
 }
 
 export async function loadProfile(db: KeyValueDB): Promise<ProfileSnapshot | undefined> {
-  const stored = await db.get(META_STORE, META_KEY);
+  const stored = await db.get(META_STORE, PROFILE_KEY);
   if (!isProfileSnapshot(stored)) return undefined;
   return {
     version: stored.version,
@@ -155,13 +150,16 @@ export interface SnapshotPayload {
   gitRepo?: GitRepo;
   gitIndex?: Record<string, string | null>;
   gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
+  /** Replaces the open project instead of merging into it. */
+  replace?: boolean;
 }
 
 /** Applies a snapshot (from this device or an imported archive) to the store. */
 export function applySnapshot(payload: SnapshotPayload): void {
   const sessions = normalizeSessions(payload.sessions);
   if (!sessions.length) return;
-  restoreCheckpoints(payload.checkpoints ?? []);
+  if (payload.replace) restoreCheckpoints(payload.checkpoints ?? []);
+  else if (payload.checkpoints?.length) restoreCheckpoints(payload.checkpoints);
   useStore.getState().hydrate({
     sessions,
     activeSessionId: payload.activeSessionId,
@@ -173,22 +171,116 @@ export function applySnapshot(payload: SnapshotPayload): void {
     gitRepo: payload.gitRepo,
     gitIndex: payload.gitIndex,
     gitHunkState: payload.gitHunkState,
+    replace: payload.replace,
   });
 }
 
-/** Restores the persisted profile; returns false when there is nothing saved. */
+/** Loads one project snapshot into the store (used when the URL changes). */
+export function applyProject(
+  snapshot: ProjectSnapshot,
+  projects: ProjectMeta[],
+  settings?: Record<string, unknown>,
+): void {
+  const sessions = normalizeSessions(snapshot.sessions);
+  const fresh = sessions.length ? sessions : undefined;
+  restoreCheckpoints(Array.isArray(snapshot.checkpoints) ? snapshot.checkpoints.filter(isCheckpoint) : []);
+  useStore.getState().hydrate({
+    sessions: fresh ?? useStore.getState().sessions,
+    activeSessionId: snapshot.activeSessionId,
+    files: Array.isArray(snapshot.files) ? snapshot.files : [],
+    fileContents: isRecord(snapshot.fileContents)
+      ? (snapshot.fileContents as Record<string, string>)
+      : {},
+    binaryFiles: isRecord(snapshot.binaryFiles)
+      ? (snapshot.binaryFiles as Record<string, { size: number; type: string; data: string }>)
+      : {},
+    settings: settings as Partial<Settings> | undefined,
+    gitRepo: isRecord(snapshot.gitRepo) ? (snapshot.gitRepo as unknown as GitRepo) : undefined,
+    gitIndex: isRecord(snapshot.gitIndex)
+      ? (snapshot.gitIndex as Record<string, string | null>)
+      : {},
+    gitHunkState: isRecord(snapshot.gitHunkState)
+      ? (snapshot.gitHunkState as Record<string, Record<string, 'accepted' | 'rejected'>>)
+      : {},
+    replace: true,
+  });
+  useStore.setState({
+    projectId: snapshot.id,
+    loadedProjectId: snapshot.id,
+    projects,
+    openFilePath: snapshot.openFilePath ?? null,
+    ...(snapshot.toolTabs?.length
+      ? {
+          toolTabs: snapshot.toolTabs as import('./types').ToolTab[],
+          activeToolId: snapshot.activeToolId ?? snapshot.toolTabs[0].id,
+        }
+      : {}),
+  });
+}
+
+export interface HydrateResult {
+  ok: boolean;
+  projectId: string;
+  projects: ProjectMeta[];
+}
+
+/**
+ * Restores the profile record and the last project. Migrates the old
+ * single-profile snapshot into the first project when it is still there.
+ */
 export async function hydrateStore(db?: KeyValueDB): Promise<boolean> {
+  const result = await hydrateProfile(db);
+  return result.ok;
+}
+
+export async function hydrateProfile(db?: KeyValueDB): Promise<HydrateResult> {
+  const empty: HydrateResult = { ok: false, projectId: '', projects: [] };
   try {
+    if (db) attachDatabase(db);
     const handle = db ?? (await openProfileDb(PROFILE_ID));
-    const snapshot = await loadProfile(handle);
-    if (!snapshot) return false;
-    applySnapshot(snapshot);
-    return true;
+    if (!db) attachDatabase(handle);
+    const record = await readProfileRecord(handle);
+    if (!record) return empty;
+    const projectId =
+      record.projects.find((p) => p.id === record.lastProjectId)?.id ??
+      record.projects[0]?.id ??
+      '';
+    if (!projectId) return empty;
+    const snapshot = await readProjectSnapshot(handle, projectId);
+    if (snapshot) applyProject(snapshot, record.projects, record.settings);
+    else {
+      // The list survived but the project body did not: start it empty.
+      useStore.setState({
+        projectId,
+        loadedProjectId: projectId,
+        projects: record.projects,
+        ...(record.settings ? { settings: { ...useStore.getState().settings, ...(record.settings as Partial<Settings>) } } : {}),
+      });
+    }
+    return { ok: true, projectId, projects: record.projects };
   } catch {
     // No IndexedDB (private mode, blocked storage): the app still runs, it just
     // does not survive a reload.
-    return false;
+    return empty;
   }
+}
+
+/** Saves the open project and the project list right now. */
+export async function saveOpenProject(): Promise<void> {
+  const state = useStore.getState();
+  if (!state.projectId) return;
+  const name = state.projects.find((p) => p.id === state.projectId)?.name ?? state.projectId;
+  const backend = persistBackend();
+  const snapshot = buildProjectSnapshot(state.projectId, name, state);
+  await backend.saveProject(snapshot);
+  await backend.saveProfile({
+    version: PROFILE_RECORD_VERSION,
+    projects: state.projects.map((p) =>
+      p.id === state.projectId ? { ...p, updatedAt: Date.now() } : p,
+    ),
+    lastProjectId: state.projectId,
+    settings: state.settings as unknown as Record<string, unknown>,
+  });
 }
 
 /**
@@ -197,28 +289,26 @@ export async function hydrateStore(db?: KeyValueDB): Promise<boolean> {
  */
 export function startPersistence(): () => void {
   if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return () => undefined;
-  let db: Promise<KeyValueDB> | null = null;
   let timer: number | undefined;
   let saving = false;
-
-  const handle = () => {
-    db ??= openProfileDb(PROFILE_ID);
-    return db;
-  };
+  let again = false;
 
   const save = async () => {
     if (saving) {
-      schedule();
+      again = true;
       return;
     }
     saving = true;
     try {
-      const state = useStore.getState();
-      await saveProfile(await handle(), buildSnapshot(state));
+      await saveOpenProject();
     } catch {
       // Quota or a closed database: keep the app usable, try again next change.
     } finally {
       saving = false;
+      if (again) {
+        again = false;
+        schedule();
+      }
     }
   };
 
@@ -246,3 +336,6 @@ export function startPersistence(): () => void {
     if (timer) clearTimeout(timer);
   };
 }
+
+export { isProfileRecord, isProjectSnapshot, newProjectMeta };
+export type { ProjectMeta };

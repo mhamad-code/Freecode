@@ -6,6 +6,7 @@ import { useStore } from '../store';
 import { useI18n } from '../lib/i18n';
 import { Badge, Btn, Dialog, EmptyState, IBtn, PageTitle } from '../components/ui';
 import { downloadChat } from '../lib/chatExport';
+import { projectPath } from '../lib/projects';
 
 type Filter = 'all' | 'pinned' | 'archived' | 'attention';
 
@@ -27,6 +28,7 @@ export default function Chats() {
   const navigate = useNavigate();
   const sessions = useStore((s) => s.sessions);
   const activeId = useStore((s) => s.activeSessionId);
+  const projectId = useStore((s) => s.projectId);
   const setActive = useStore((s) => s.setActiveSession);
   const newSession = useStore((s) => s.newSession);
   const toggleArchive = useStore((s) => s.toggleArchiveSession);
@@ -109,7 +111,7 @@ export default function Chats() {
                   {t('chats.select')}
                 </Btn>
               )}
-              <Btn size="sm" variant="primary" onClick={() => { newSession(); navigate('/'); }}>
+              <Btn size="sm" variant="primary" onClick={() => { newSession(); navigate(projectPath(projectId) || '/'); }}>
                 <Plus size={15} />
                 {t('drawer.newChat')}
               </Btn>
@@ -186,7 +188,7 @@ export default function Chats() {
               text={sessions.length ? undefined : t('chats.emptyHint')}
               action={
                 sessions.length ? undefined : (
-                  <Btn variant="primary" onClick={() => { newSession(); navigate('/'); }}>
+                  <Btn variant="primary" onClick={() => { newSession(); navigate(projectPath(projectId) || '/'); }}>
                     {t('drawer.newChat')}
                   </Btn>
                 )
@@ -215,7 +217,7 @@ export default function Chats() {
                       if (selecting) toggleSelected(s.id);
                       else {
                         setActive(s.id);
-                        navigate('/');
+                        navigate(projectPath(projectId) || '/');
                       }
                     }}
                   >

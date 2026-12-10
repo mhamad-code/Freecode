@@ -26,6 +26,8 @@ import { useI18n } from '../lib/i18n';
 import { diffContents, getCheckpoint } from '../lib/checkpoints';
 import { Badge, Btn, Dialog, Logo, Tip, fmtDur, useNow } from './ui';
 import ProviderOnboarding from './ProviderOnboarding';
+import ToolCallRow, { SubAgentBlock } from './ToolCallRow';
+import { toolLabel } from '../lib/toolDetail';
 
 /* ------------------------------ markdown ------------------------------ */
 const inline = (text: string): ReactNode[] => {
@@ -131,41 +133,6 @@ export function Markdown({ text }: { text: string }) {
 }
 
 /* ------------------------------ activity ------------------------------ */
-const CATS: Record<string, { one: string; many: string }> = {
-  cmd: { one: 'ran a command', many: 'ran commands' },
-  browser: { one: 'used the browser', many: 'used the browser' },
-  read: { one: 'read a file', many: 'read files' },
-  edit: { one: 'edited a file', many: 'edited files' },
-  mcp: { one: 'used an MCP tool', many: 'used MCP tools' },
-  skill: { one: 'used a skill', many: 'used skills' },
-  git: { one: 'ran a git command', many: 'ran git commands' },
-};
-const RUNNING: Record<string, string> = {
-  think: 'Thinking…',
-  cmd: 'Running a command…',
-  browser: 'Using the browser…',
-  read: 'Reading files…',
-  edit: 'Editing files…',
-  mcp: 'Calling an MCP tool…',
-  skill: 'Using a skill…',
-  git: 'Running git…',
-};
-
-const summarize = (actions: ToolKind[]) => {
-  const order: string[] = [];
-  const counts: Record<string, number> = {};
-  for (const a of actions) {
-    if (a === 'think') continue;
-    if (!(a in counts)) {
-      counts[a] = 0;
-      order.push(a);
-    }
-    counts[a]++;
-  }
-  const s = order.map((a) => (counts[a] === 1 ? CATS[a].one : CATS[a].many)).join(', ');
-  return s.charAt(0).toUpperCase() + s.slice(1);
-};
-
 const iconFor = (actions: ToolKind[]) => {
   if (actions.includes('think')) return { node: <Sparkles size={19} />, color: 'var(--info)' };
   switch (actions.find((a) => a !== 'think')) {
@@ -182,11 +149,30 @@ const iconFor = (actions: ToolKind[]) => {
 };
 
 function ActivityGroup({ group }: { group: Group }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const running = !group.done;
   const kinds = group.actions.map((a) => a.kind);
   const icon = iconFor(kinds);
   const current = group.actions[group.actions.length - 1];
+  // The header speaks the user's language: the last action, not a tool name.
+  const header = current
+    ? t(toolLabel(current.tool ?? current.label, current.detail ?? {}).key, {
+        target: toolLabel(current.tool ?? current.label, current.detail ?? {}).target,
+      })
+    : '';
+  const headerText =
+    running || group.actions.length <= 1
+      ? header
+      : t('tool.doneCount', { count: group.actions.length, last: header });
+  const main = group.actions.filter((a) => !a.sub);
+  const subs = new Map<string, typeof group.actions>();
+  for (const action of group.actions) {
+    if (!action.sub) continue;
+    const list = subs.get(action.sub) ?? [];
+    list.push(action);
+    subs.set(action.sub, list);
+  }
   return (
     <div>
       <button
@@ -199,19 +185,17 @@ function ActivityGroup({ group }: { group: Group }) {
         <span className="w-[19px] h-[19px] grid place-items-center flex-none" style={{ color: running ? 'var(--info)' : icon.color }}>
           {running ? <span className="spinner" /> : icon.node}
         </span>
-        <span className={clsx('flex-1 min-w-0 truncate', running && 'shimmer')}>
-          {running ? RUNNING[current?.kind ?? 'cmd'] : summarize(kinds)}
+        <span className={clsx('flex-1 min-w-0 truncate', running && 'shimmer')} dir="auto">
+          {headerText}
         </span>
       </button>
       <div className={clsx('detail', open && 'open')}>
-        <div className="inner" style={{ paddingInlineStart: 31, paddingBottom: open ? 6 : 0 }}>
-          {group.actions.map((a) => (
-            <div key={a.id} className="flex gap-2 items-baseline py-0.5 text-[13.5px] leading-relaxed min-w-0">
-              <span className="flex-none text-[var(--faint)]">{a.label}</span>
-              <span className="font-mono truncate" style={{ color: 'var(--muted)' }} dir="ltr">
-                {a.value}
-              </span>
-            </div>
+        <div className="inner" style={{ paddingInlineStart: 31, paddingBottom: open ? 6 : 0 }} dir="auto">
+          {main.map((a) => (
+            <ToolCallRow key={a.id} action={a} />
+          ))}
+          {[...subs].map(([role, actions]) => (
+            <SubAgentBlock key={role} role={role} actions={actions} />
           ))}
         </div>
       </div>

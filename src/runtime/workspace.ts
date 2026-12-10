@@ -1,5 +1,8 @@
 import type { FileSystemTree } from '@webcontainer/api';
 import { peekRuntime } from './webcontainer';
+import { stopPreview } from './preview';
+import { stopAll } from './processes';
+import { resetRuntimeState } from './state';
 
 /** Turns the flat `path -> contents` map into a WebContainer file tree. */
 export function treeFromFiles(files: Record<string, string>): FileSystemTree {
@@ -32,6 +35,37 @@ export async function mountWorkspace(files: Record<string, string>): Promise<num
   if (count) await container.mount(tree);
   await container.fs.mkdir('.freecode', { recursive: true }).catch(() => undefined);
   return count;
+}
+
+/**
+ * Unloads one project from the WebContainer: stops its dev server and preview,
+ * resets the runtime store and deletes its files, so nothing from it stays
+ * visible or reachable when another project is opened.
+ */
+export async function unloadWorkspace(paths: string[]): Promise<void> {
+  stopPreview();
+  try {
+    await stopAll();
+  } catch {
+    // No container or no processes: nothing to stop.
+  }
+  resetRuntimeState();
+  const container = peekRuntime();
+  if (!container) return;
+  for (const path of paths) {
+    const safe = path.split('/').filter(Boolean).join('/');
+    if (!safe) continue;
+    await container.fs.rm(safe, { recursive: true }).catch(() => undefined);
+  }
+}
+
+/** Swaps the mounted files: clears the old project, then mounts the new one. */
+export async function remountWorkspace(
+  files: Record<string, string>,
+  previousPaths: string[],
+): Promise<void> {
+  await unloadWorkspace(previousPaths);
+  await mountWorkspace(files);
 }
 
 /** Write-through for editor saves; a no-op until the runtime is booted. */

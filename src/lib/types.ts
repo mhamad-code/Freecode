@@ -4,6 +4,19 @@ export type ToolKind = 'think' | 'cmd' | 'read' | 'edit' | 'browser' | 'mcp' | '
 export type Mode = 'build' | 'plan' | 'mission' | 'skills';
 export type Effort = 'low' | 'medium' | 'high';
 
+/** What a tool call received, kept so the chat can show the real content. */
+export interface ToolDetail {
+  path?: string;
+  pattern?: string;
+  query?: string;
+  command?: string;
+  /** write_file content or apply_patch text. */
+  content?: string;
+  /** edit_file / multi_edit: the replaced text and its replacement. */
+  before?: string;
+  after?: string;
+}
+
 export interface Action {
   id: string;
   kind: ToolKind;
@@ -12,10 +25,18 @@ export interface Action {
   status: 'running' | 'done';
   /** Set when the tool finished: false means it threw. */
   ok?: boolean;
-  /** The tool's result, truncated to 300 characters. */
+  /** The tool's result, truncated to 300 characters (for the model history). */
   result?: string;
   /** The sub-agent that ran this tool, so the UI can nest it. */
   sub?: string;
+  /** Real tool name, so the row can say "Read src/App.tsx". */
+  tool?: string;
+  /** The call's own text (file body, edit strings, patch, command). */
+  detail?: ToolDetail;
+  /** The full output kept for the expanded row, capped when stored. */
+  output?: string;
+  /** True when `output` was cut. */
+  truncated?: boolean;
 }
 
 export interface Group {

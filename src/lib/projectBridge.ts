@@ -1,19 +1,20 @@
 import { createProjectFs, decode, parentPath, type ProjectFS } from '../storage/projectFs';
 
 /**
- * One persisted project FS per chat session. The agent's tools read and write
- * this FS, and every write is mirrored back into the store, which is what the
- * Files panel and the editor render.
+ * One persisted project FS per project (never shared between projects). The
+ * agent's tools read and write this FS, and every write is mirrored back into
+ * the store, which is what the Files panel and the editor render.
  */
-const bySession = new Map<string, Promise<ProjectFS>>();
+const byProject = new Map<string, Promise<ProjectFS>>();
 
-export function projectFsFor(sessionId: string): Promise<ProjectFS> {
-  const existing = bySession.get(sessionId);
+export function projectFsFor(projectId: string): Promise<ProjectFS> {
+  const key = projectId || 'unassigned';
+  const existing = byProject.get(key);
   if (existing) return existing;
-  const created = createProjectFs('local', `session-${sessionId}`);
-  bySession.set(sessionId, created);
+  const created = createProjectFs('local', `project-${key}`);
+  byProject.set(key, created);
   // A failed open must not poison the cache forever.
-  created.catch(() => bySession.delete(sessionId));
+  created.catch(() => byProject.delete(key));
   return created;
 }
 
@@ -55,10 +56,10 @@ export async function removeProjectPaths(fs: ProjectFS, paths: string[]): Promis
   return removed;
 }
 
-/** Removes paths from the session's FS; a missing FS is not an error. */
-export function removeProjectFiles(sessionId: string, paths: string[]): Promise<number> {
+/** Removes paths from the project's FS; a missing FS is not an error. */
+export function removeProjectFiles(projectId: string, paths: string[]): Promise<number> {
   if (!paths.length) return Promise.resolve(0);
-  return projectFsFor(sessionId)
+  return projectFsFor(projectId)
     .then((fs) => removeProjectPaths(fs, paths))
     .catch(() => 0);
 }
@@ -73,5 +74,10 @@ export async function readProjectFile(fs: ProjectFS, path: string): Promise<stri
 
 /** Test-only: drop cached handles so a fresh profile starts clean. */
 export function resetProjectFsCache(): void {
-  bySession.clear();
+  byProject.clear();
+}
+
+/** Test-only: forget one project's FS handle (after a project is deleted). */
+export function dropProjectFs(projectId: string): void {
+  byProject.delete(projectId || 'unassigned');
 }

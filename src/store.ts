@@ -40,6 +40,7 @@ import { collectInstructions } from './lib/instructions';
 import { buildSummary, contextBreakdown, historyForModel, SUMMARY_THRESHOLD } from './lib/contextWindow';
 import { allowRule, canRemember, ruleFromPermission, ruleKey, rulesFor } from './lib/agentRules';
 import { recordWrite } from './lib/projectIndex';
+import { toolDetail } from './lib/toolDetail';
 import { parseCommand } from './lib/commands';
 import { EMPTY_GIT, EMPTY_USAGE } from './lib/empty';
 import { INTEGRATION_CATALOG } from './lib/integrations';
@@ -51,12 +52,22 @@ import { isMockMode } from './lib/modelCatalog';
 import type { PermissionMode } from './engine/agent/permissions';
 import type { ChatMessage } from './engine/providers/types';
 import { ERROR_HINT, ProviderError } from './engine/providers/errors';
-import { removeFile, syncFile } from './runtime/workspace';
+import { mountWorkspace, removeFile, syncFile, unloadWorkspace } from './runtime/workspace';
+import { runtimeSnapshot } from './runtime/state';
 import { removeProjectFiles } from './lib/projectBridge';
+import {
+  PROFILE_RECORD_VERSION,
+  buildProjectSnapshot,
+  normalizeSessions,
+  persistBackend,
+  type ProjectSnapshot,
+} from './lib/profileStore';
+import { newProjectId, newProjectMeta, type ProjectMeta } from './lib/projects';
 import {
   captureCheckpoint,
   diffContents,
   getCheckpoint,
+  restoreCheckpoints,
   treeFromContents,
 } from './lib/checkpoints';
 import { findNode, insertDir, insertFile, removeAt, renameAt, subtreePaths } from './lib/fileTree';
@@ -240,12 +251,12 @@ const gitFor = (s: AppStore, contents: Record<string, string>) =>
 
 /** Writes a checkout's tree into the runtime and the agent's project FS. */
 function applyWorkingTree(
-  state: { fileContents: Record<string, string>; activeSessionId: string },
+  state: { fileContents: Record<string, string>; projectId: string },
   contents: Record<string, string>,
 ): void {
   const removed = Object.keys(state.fileContents).filter((path) => contents[path] === undefined);
   for (const path of removed) void removeFile(path);
-  if (removed.length) void removeProjectFiles(state.activeSessionId, removed);
+  if (removed.length) void removeProjectFiles(state.projectId, removed);
   for (const [path, text] of Object.entries(contents)) {
     if (state.fileContents[path] !== text) void syncFile(path, text);
   }
@@ -256,6 +267,22 @@ interface AppStore {
   lang: Lang;
   setTheme: (id: string) => void;
   setLang: (l: Lang) => void;
+  /** The open project. Its id is in the URL (`/p/:projectId`). */
+  projectId: string;
+  /** Id whose project state is currently loaded, so a switch happens once. */
+  loadedProjectId: string;
+  projects: ProjectMeta[];
+  /** Persists the open project and the project list right now. */
+  saveProjectNow: () => Promise<void>;
+  /**
+   * Unloads the open project, stops its runtime and loads `id` from storage.
+   * Every project-scoped field is replaced, so nothing old stays visible.
+   */
+  openProject: (id: string) => Promise<boolean>;
+  /** Creates an empty project (or one from a template) and opens it. */
+  newProject: (name?: string) => Promise<string>;
+  /** Renames a project in the list; the files are untouched. */
+  renameProject: (id: string, name: string) => void;
   /** The plan recorded by plan_propose; shown in the Plan panel. */
   agentPlan: { text: string; at: number } | null;
   setAgentPlan: (text: string) => void;
@@ -278,6 +305,8 @@ interface AppStore {
     gitRepo?: GitRepo;
     gitIndex?: Record<string, string | null>;
     gitHunkState?: Record<string, Record<string, 'accepted' | 'rejected'>>;
+    /** Replaces the project state instead of merging into it. */
+    replace?: boolean;
   }) => void;
   /** Skills hydrated from IndexedDB after the profile loads. */
   setSkills: (skills: Skill[]) => void;
@@ -449,10 +478,10 @@ interface AppStore {
   setActivityFilter: (v: string) => void;
 }
 
-const newChatSession = (): Session => ({
+const newChatSession = (projectName?: string): Session => ({
   id: uid(),
   title: 'New chat',
-  project: '',
+  project: projectName ?? '',
   status: 'idle',
   mode: 'build',
   draft: '',
@@ -465,6 +494,14 @@ const newChatSession = (): Session => ({
 
 const initialSession = newChatSession();
 
+/** Tool tabs belong to one project: a switch must not carry them over. */
+const defaultToolTabs = (): ToolTab[] => [
+  { id: 'tab-launcher', kind: 'launcher', title: 'New tab' },
+  { id: 'tab-files', kind: 'files', title: 'Files' },
+];
+
+const emptyGitState = () => computeGit(emptyRepo(), {}, {}, {});
+
 export const useStore = create<AppStore>((set, get) => ({
   themeId: localStorage.getItem('fc.theme') || 'dark',
   lang: (localStorage.getItem('fc.lang') as Lang) || 'en',
@@ -475,6 +512,146 @@ export const useStore = create<AppStore>((set, get) => ({
   setLang: (l) => {
     localStorage.setItem('fc.lang', l);
     set({ lang: l });
+  },
+  projectId: '',
+  loadedProjectId: '',
+  projects: [],
+  saveProjectNow: async () => {
+    const state = get();
+    if (!state.projectId) return;
+    const name = state.projects.find((p) => p.id === state.projectId)?.name ?? state.projectId;
+    const backend = persistBackend();
+    await backend.saveProject(
+      buildProjectSnapshot(state.projectId, name, {
+        ...state,
+        files: state.files.length ? state.files : treeFromContents(state.fileContents),
+      }),
+    );
+    await backend.saveProfile({
+      version: PROFILE_RECORD_VERSION,
+      projects: state.projects.map((p) =>
+        p.id === state.projectId ? { ...p, updatedAt: Date.now() } : p,
+      ),
+      lastProjectId: state.projectId,
+      settings: state.settings as unknown as Record<string, unknown>,
+    });
+  },
+  openProject: async (id) => {
+    if (!id) return false;
+    const state = get();
+    if (state.loadedProjectId === id) return true;
+    if (state.loadedProjectId) {
+      // Never lose the open project's latest edits on a switch.
+      try {
+        await get().saveProjectNow();
+      } catch {
+        // Storage blocked: the switch still happens.
+      }
+    }
+    await unloadWorkspace(Object.keys(state.fileContents));
+    let list = state.projects;
+    if (!list.some((p) => p.id === id)) list = [...list, newProjectMeta(id)];
+    let snapshot: ProjectSnapshot | undefined;
+    try {
+      snapshot = await persistBackend().loadProject(id);
+    } catch {
+      snapshot = undefined;
+    }
+    const name = list.find((p) => p.id === id)?.name;
+    const fresh = newChatSession(name);
+    const sessions = snapshot ? normalizeSessions(snapshot.sessions) : [];
+    const activeSessionId =
+      (snapshot?.activeSessionId && sessions.some((s) => s.id === snapshot!.activeSessionId)
+        ? snapshot.activeSessionId
+        : sessions[0]?.id) ?? fresh.id;
+    const fileContents = snapshot?.fileContents ?? {};
+    // An older snapshot can hold contents without a tree: rebuild it.
+    const files = snapshot?.files?.length ? snapshot.files : treeFromContents(fileContents);
+    const binaryFiles = snapshot?.binaryFiles ?? {};
+    const gitRepo = snapshot?.gitRepo ?? emptyRepo();
+    const gitIndex = snapshot?.gitIndex ?? {};
+    const gitHunkState = snapshot?.gitHunkState ?? {};
+    restoreCheckpoints(snapshot?.checkpoints ?? []);
+    set({
+      projectId: id,
+      loadedProjectId: id,
+      projects: list,
+      files,
+      fileContents,
+      binaryFiles,
+      fsLog: [],
+      openFilePath: snapshot?.openFilePath ?? null,
+      agentPlan: null,
+      missionState: null,
+      toolTabs: snapshot?.toolTabs?.length ? (snapshot.toolTabs as ToolTab[]) : defaultToolTabs(),
+      activeToolId: snapshot?.toolTabs?.length
+        ? snapshot.activeToolId ?? snapshot.toolTabs[0].id
+        : 'tab-files',
+      toolOpen: false,
+      gitRepo,
+      gitIndex,
+      gitHunkState,
+      git: computeGit(gitRepo, gitIndex, fileContents, gitHunkState),
+      sessions: sessions.length ? sessions : [fresh],
+      activeSessionId,
+    });
+    // A booted container gets the new project's files, never the old tree.
+    if (runtimeSnapshot().phase === 'ready') {
+      void mountWorkspace(get().fileContents).catch(() => undefined);
+    }
+    return true;
+  },
+  renameProject: (id, name) =>
+    set((state) => ({
+      projects: state.projects.map((p) =>
+        p.id === id ? { ...p, name: name.trim() || p.name, updatedAt: Date.now() } : p,
+      ),
+    })),
+  newProject: async (name) => {
+    const state = get();
+    if (state.loadedProjectId) {
+      try {
+        await get().saveProjectNow();
+      } catch {
+        // Storage blocked: continue with the empty project.
+      }
+    }
+    await unloadWorkspace(Object.keys(state.fileContents));
+    const id = newProjectId();
+    const meta = newProjectMeta(
+      id,
+      name ?? translate(get().lang, 'project.defaultName'),
+    );
+    const fresh = newChatSession(meta.name);
+    const repo = emptyRepo();
+    restoreCheckpoints([]);
+    set({
+      projectId: id,
+      loadedProjectId: id,
+      projects: [...state.projects, meta],
+      files: [],
+      fileContents: {},
+      binaryFiles: {},
+      fsLog: [],
+      openFilePath: null,
+      agentPlan: null,
+      missionState: null,
+      toolTabs: defaultToolTabs(),
+      activeToolId: 'tab-files',
+      toolOpen: false,
+      gitRepo: repo,
+      gitIndex: {},
+      gitHunkState: {},
+      git: emptyGitState(),
+      sessions: [fresh],
+      activeSessionId: fresh.id,
+    });
+    try {
+      await get().saveProjectNow();
+    } catch {
+      // The project list is also kept in memory.
+    }
+    return id;
   },
   agentPlan: null,
   setAgentPlan: (text) => set({ agentPlan: { text, at: Date.now() } }),
@@ -526,7 +703,7 @@ export const useStore = create<AppStore>((set, get) => ({
               return { skills: [...keep.values()] };
             })()
           : {}),
-        binaryFiles: payload.binaryFiles ?? s.binaryFiles,
+        binaryFiles: payload.replace ? payload.binaryFiles ?? {} : payload.binaryFiles ?? s.binaryFiles,
         gitRepo,
         gitIndex,
         gitHunkState,
@@ -544,6 +721,7 @@ export const useStore = create<AppStore>((set, get) => ({
     }),
   resetSettings: () => {
     const fresh = newChatSession();
+    restoreCheckpoints([]);
     set({
       themeId: 'dark',
       sessions: [fresh],
@@ -641,7 +819,7 @@ export const useStore = create<AppStore>((set, get) => ({
     setTimeout(() => drainQueue(get), 0);
   },
   newSession: () => {
-    const s = newChatSession();
+    const s = newChatSession(get().projects.find((p) => p.id === get().projectId)?.name);
     set((st) => ({ sessions: [...st.sessions, s], activeSessionId: s.id, drawerOpen: false, toolOpen: false }));
     return s.id;
   },
@@ -1118,7 +1296,7 @@ export const useStore = create<AppStore>((set, get) => ({
     }
     const moved = subtreePaths(state.files, from);
     const oldPaths = [...moved.files, from];
-    void removeProjectFiles(state.activeSessionId, oldPaths);
+    void removeProjectFiles(state.projectId, oldPaths);
     for (const path of moved.files) {
       const next = `${to}${path.slice(from.length)}`;
       void removeFile(path);
@@ -1177,7 +1355,7 @@ export const useStore = create<AppStore>((set, get) => ({
     for (const key of Object.keys(binary)) {
       if (key === path || key.startsWith(prefix)) delete binary[key];
     }
-    void removeProjectFiles(state.activeSessionId, files);
+    void removeProjectFiles(state.projectId, files);
     for (const file of files) void removeFile(file);
     set((s) => ({
       files: removeAt(s.files, path),
@@ -1203,7 +1381,7 @@ export const useStore = create<AppStore>((set, get) => ({
         log = pushLog(log, 'template', path);
         void syncFile(path, text);
       }
-      const session = newChatSession();
+      const session = newChatSession(s.projects.find((p) => p.id === s.projectId)?.name);
       session.title = template.name;
       return {
         files: tree,
@@ -1260,7 +1438,7 @@ export const useStore = create<AppStore>((set, get) => ({
     set((s) => {
       if (s.fileContents[path] === contents) return {};
       void syncFile(path, contents);
-      recordWrite(s.activeSessionId, path, contents);
+      recordWrite(s.projectId, path, contents);
       const known = s.fileContents[path] !== undefined;
       const next = { ...s.fileContents, [path]: contents };
       return {
@@ -1294,7 +1472,7 @@ export const useStore = create<AppStore>((set, get) => ({
     if (scope === 'code' || scope === 'both') {
       // The agent reads the project FS, not the store: a file created after the
       // checkpoint has to disappear there too or the next turn still sees it.
-      void removeProjectFiles(sid, removed);
+      void removeProjectFiles(state.projectId, removed);
       for (const path of removed) {
         void removeFile(path);
       }
@@ -1440,7 +1618,7 @@ export const useStore = create<AppStore>((set, get) => ({
       delete contents[path];
       tree = removeAt(tree, path);
       void removeFile(path);
-      void removeProjectFiles(s.activeSessionId, [path]);
+      void removeProjectFiles(s.projectId, [path]);
     } else {
       contents[path] = content;
       tree = insertFile(tree, path, 'M');
@@ -1951,6 +2129,8 @@ function toHistory(
 }
 
 /** Tool summaries are capped per turn and across the whole history. */
+/** The expanded tool row keeps this much output; the model still gets 300. */
+const TOOL_OUTPUT_CHARS = 8000;
 const TURN_TOOL_CHARS = 900;
 const HISTORY_TOOL_CHARS = 12_000;
 
@@ -2046,6 +2226,7 @@ async function runLive(
   try {
     await runLiveTurn({
       sessionId: sid,
+      projectId: get().projectId,
       text,
       mode,
       model,
@@ -2118,12 +2299,21 @@ async function runLive(
           // findings arrive as the tool result.
           if (!event.sub) pushText(event.text);
         } else if (event.type === 'tool_start') {
-          const kind: ToolKind = /write|edit/.test(event.name) ? 'edit' : 'read';
+          const kind: ToolKind = /write|edit|patch/.test(event.name)
+            ? 'edit'
+            : /command|shell|preview/.test(event.name)
+              ? 'cmd'
+              : /git_/.test(event.name)
+                ? 'git'
+                : /plan|mission/.test(event.name)
+                  ? 'think'
+                  : 'read';
           const target = String(
-            event.args.path ?? event.args.pattern ?? event.args.command ?? '',
+            event.args.path ?? event.args.pattern ?? event.args.query ?? event.args.command ?? '',
           ).trim();
           const label = event.sub ? `${event.sub} · ${event.name}` : event.name;
           const sub = event.sub;
+          const detail = toolDetail(event.name, event.args);
           const parentId = sub ? groupId : null;
           set((s) => ({
             sessions: patchTurn(s.sessions, sid, turnId, (t) => {
@@ -2136,6 +2326,8 @@ async function runLive(
                   value: target,
                   status: 'running',
                   sub,
+                  tool: event.name,
+                  detail,
                 });
                 return;
               }
@@ -2147,7 +2339,18 @@ async function runLive(
                 group: {
                   id,
                   done: false,
-                  actions: [{ id: `${id}-0`, kind, label, value: target, status: 'running', sub }],
+                  actions: [
+                  {
+                    id: `${id}-0`,
+                    kind,
+                    label,
+                    value: target,
+                    status: 'running',
+                    sub,
+                    tool: event.name,
+                    detail,
+                  },
+                ],
                 },
               });
             }),
@@ -2164,6 +2367,9 @@ async function runLive(
                   action.status = 'done';
                   action.ok = event.ok;
                   action.result = event.result.slice(0, 300);
+                  // The row keeps more than the model summary, up to a cap.
+                  action.output = event.result.slice(0, TOOL_OUTPUT_CHARS);
+                  action.truncated = event.result.length > TOOL_OUTPUT_CHARS;
                 }
                 if (!event.sub) block.group.done = true;
               }

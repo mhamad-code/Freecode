@@ -261,3 +261,160 @@ they were not run here (no key, no endpoint), so their pass rate is unknown.
 - lite mode still disables tools, so sub-agents and verification are inert there.
 - Sub-agent requests do not get the lite/reduced-output retry shaping; they use
   the provider registry directly.
+
+---
+
+# Project isolation, permission modes, tool rows (three parts)
+
+Checks after each part: `npm run typecheck` (0), `npm test` (all green),
+`npm run build` + the bundle guard (0). Final state: 47 test files / 322 tests.
+
+## Part 1 — Project isolation
+
+**Identity and URL.** `src/lib/projects.ts` owns `ProjectMeta {id, name,
+createdAt, updatedAt}`, `newProjectId()` (`p-…`), `projectPath(id)` and
+`projectIdFromPath()`. The app now has `/p/:projectId`; `/` is a gate that
+redirects to the last project, and creates the first one when the profile is
+empty. Back/forward and a pasted project URL both go through the same
+`openProject(id)` call.
+
+**Per-project state.** The store gained `projectId`, `loadedProjectId` and
+`projects` plus `openProject`, `newProject`, `renameProject` and
+`saveProjectNow`. A project switch saves the open project, stops its runtime and
+replaces every project-scoped field: file tree, file contents, binary files, the
+open editor file and the tool tabs, chat sessions and messages, checkpoints,
+local git (repo/index/hunk state) and the plan/mission state. Nothing from the
+old project stays mounted or visible; a short loading state is shown meanwhile.
+
+**ProjectFS.** `lib/projectBridge.ts` is now keyed by project id
+(`project-<id>`), not by chat session, so the agent cannot read another
+project's files. `removeProjectFiles` takes the project id; the symbol index is
+keyed by project id as well.
+
+**WebContainer.** `runtime/workspace.ts` gained `unloadWorkspace(paths)`
+(stops the preview server and every managed process, resets the runtime store,
+removes the old files) and `remountWorkspace(files, previousPaths)`. A switch
+calls `unloadWorkspace` and, when the container is ready, mounts only the new
+project's files.
+
+**Persistence and migration.** `lib/profileStore.ts` is the new storage layer.
+The `meta` store now holds `profile` (a `ProfileRecord`: project list, last
+project id, settings) and one `project:<id>` snapshot per project (including
+`savedAt`, checkpoints, git and editor state). `startPersistence` saves the
+open project and the record, debounced, plus a flush on `pagehide`. A legacy
+single-profile snapshot at `meta/profile` is migrated on load into one project
+with a generated id; the original bytes are kept at `meta/profile-v1`, so
+nothing is lost. Records from a newer schema are not migrated.
+
+**Tests.** `src/lib/__tests__/projects.test.ts` (5): migration of the legacy
+snapshot without data loss; create A, write, create B → B is empty and A's saved
+files are untouched; switching back restores A exactly; each project keeps its
+own tabs/open file; the permission mode survives a reload. The fake DB in
+`persist.test.ts` now supports real keys, and `storeRestoreProjectFs.test.ts`
+expects the project id instead of the session id.
+
+Deviations from the brief: creating a project always starts empty (the brief
+allowed "or the chosen template"; the template flow is a separate action that
+adds files to the open project). The drawer's project list now lists real
+projects and opens them; its per-project chat rows still group chats by the
+`project` label so old chats remain findable. The per-session ProjectFS caches
+`session-<id>` are no longer used; their data was mirrored in the store snapshot
+and is part of the migrated project.
+
+## Part 2 — Permissions in Settings
+
+`engine/agent/permissions.ts` gained `ToolCategory` (`edit` | `command` |
+`other`) and `decide()` now takes it. The three modes mean what the brief says:
+`ask` asks for every edit and command, `risky` allows edits but asks for
+commands and risky actions, `allow-all` asks for nothing except when the turn
+was fed untrusted content. `risky` and `ask` still honour an "allow always"
+rule, so that button keeps working. The loop derives the category from the tool
+name (`write_file`/`edit_file`/`multi_edit`/`apply_patch` → edit;
+`run_command`/`shell_*`/`preview_*`/`git_*` → command).
+
+Settings → General now has a **Permissions** section with three cards, a
+one-line description each, an "In use" badge and a warning under Full access.
+Read-only stays available (and stays selected) only for a profile that already
+uses it; it is no longer offered as a new choice. Settings are saved in the
+profile record, so the mode applies to the next turn and survives a reload
+(before this change `settings` was never persisted).
+
+Tests: `src/engine/agent/__tests__/permissions.test.ts` (9) asserts the
+decision for each mode and category, that "allow always" still applies, and
+that the real `runAgent` loop asks/does not ask for `write_file` and
+`run_command` under each mode.
+
+Note: under Full access a high-risk command (for example `rm -rf`) no longer
+asks; only untrusted content re-enables the prompt. This follows the brief's
+"no confirmations" and is called out here because it is a safety change.
+
+## Part 3 — Readable tool rows
+
+`lib/toolDetail.ts` extracts the real payload of each call (`write_file`
+content, both sides of `edit_file`/`multi_edit`, the patch text, commands,
+paths, patterns) and maps a tool name to an i18n key plus its target. The store
+keeps that detail on each action (`tool`, `detail`, and `output` up to 8000
+characters; `result` stays at 300 for the model history).
+
+`components/ToolCallRow.tsx` renders one row per call: an icon per tool family,
+a readable localized label ("Read src/App.tsx", "Wrote index.html", "Ran npm
+run build", "Searched for 'login'"), a spinner while it runs, a red state and
+label when it fails, and a click-to-expand body:
+
+- `write_file` — the full file, highlighted, with line numbers and Copy;
+- `edit_file`/`multi_edit` — before in red and after in green, each with Copy;
+- `apply_patch` — the patch text, highlighted;
+- `read_file` — a capped preview with line numbers and Copy;
+- `run_command`/`shell_status`/`shell_kill` — the command and its output in a
+  monospace block with Copy and the success/failed row state;
+- `preview_open`/`preview_reload` — the real status plus an "Open preview"
+  button for the running URL;
+- `grep`/`list_files`/`find_symbol` — a compact result list;
+- anything else — its output.
+
+Outputs longer than the cap get a "show more" toggle. Sub-agent calls are
+grouped under their role (`Sub-agent: finder · 3`) and collapsed. The group
+header now says the last action in the user's language instead of an English
+summary, and all strings are new en/ar keys. Code blocks stay `dir="ltr"` while
+the row text follows the UI direction.
+
+Highlighting reuses the existing CodeMirror/lezer packages in a new
+`components/CodeHighlight.tsx` that is reached only through
+`lazy(() => import('./CodeHighlight'))` in `ChatCode.tsx`; the plain `<pre>` is
+the Suspense fallback. `npm run build` shows the CodeMirror shared chunk
+(503 kB) and `CodeEditor` (49 kB) as separate async chunks; `dist/index.html`
+preloads neither, and the bundle guard stays clean. `lazyHeavy.test.ts` now also
+asserts that the chat highlighter is only reached lazily.
+
+Tests: `src/lib/__tests__/toolDetail.test.ts` (6) covers detail extraction,
+labels and icon families. No React component test was added: the repo has no
+jsdom/Testing Library setup, so mounting components is not possible with the
+current test tooling. The visual result was not checked in a browser.
+
+Skipped/unclear: no project deletion UI; a project cannot yet be created from a
+template in one step; the preview is not started again automatically after a
+switch (the runtime is stopped, the agent or Run starts it again); rows for
+MCP tools fall back to the generic icon and raw name.
+
+## Checks and what was seen in a browser
+
+Final: `npm run typecheck` 0, `npm test` 47 files / 323 tests, `npm run build`
+0 with `bundle guard: clean`.
+
+In the cloud browser on the dev server (a bare `vite dev` page, so the runtime
+banner says limited):
+
+- `/` redirected to `/p/p-1qj979ye` and the workspace rendered with the project
+  name in the new project menu, so the URL route and the first-project creation
+  work.
+- Settings → General shows the **Permissions** section with the three radio
+  cards, "In use" on the saved mode and each description.
+- With `?mock=1`, one demo turn produced two activity groups; the group header
+  read "3 actions · Ran" and the rows read "Read", "Edited", "Ran". A row
+  expanded on click and showed its Copy control and empty output.
+- The console showed no application error: only 403s for the missing dev-server
+  `manifest.webmanifest` and the existing deprecated meta-tag warning.
+
+Not seen: a tool row expanded with real `write_file` content or an edit diff,
+because that needs a live model (mock actions carry no detail or output). Not
+checked in Arabic, and no cross-origin-isolated build was opened.

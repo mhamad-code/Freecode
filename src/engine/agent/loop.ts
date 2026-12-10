@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatRequest, Delta, ModelResult, ToolSpec } from '../providers/types';
-import { decide, type PermissionMode, type Risk } from './permissions';
+import { decide, type PermissionMode, type Risk, type ToolCategory } from './permissions';
 
 export interface AgentTool {
   name: string;
@@ -78,6 +78,20 @@ function parseArgs(raw: string): Record<string, unknown> {
 
 /** Tools that change the project; they make verification worth running. */
 const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch']);
+/** Tools that run something outside the file tree. */
+const COMMAND_TOOLS = new Set([
+  'run_command',
+  'shell_status',
+  'shell_kill',
+  'preview_open',
+  'preview_reload',
+  'git_stage',
+  'git_commit',
+  'git_branch',
+]);
+
+const categoryOf = (name: string): ToolCategory =>
+  WRITE_TOOLS.has(name) ? 'edit' : COMMAND_TOOLS.has(name) ? 'command' : 'other';
 
 export async function runAgent(opts: RunOptions): Promise<RunResult> {
   const emit = (event: AgentEvent) => opts.onEvent?.(event);
@@ -188,6 +202,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       const decision = decide(opts.permissionMode, tool.risk, {
         hasRule: opts.allowedRules?.has(ruleKey),
         untrustedContent: opts.untrusted,
+        category: categoryOf(tool.name),
       });
       if (decision === 'deny') {
         messages.push({

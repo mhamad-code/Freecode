@@ -20,6 +20,16 @@ describe('heavy renderers stay lazy', () => {
     expect(pane).not.toMatch(/import\s+\w+\s+from\s+'\.\/(CodeEditor|XTerm)'/);
   });
 
+  it('loads the chat highlighter only when a tool row opens', () => {
+    const chatCode = files['/src/components/ChatCode.tsx'];
+    expect(chatCode).toContain("lazy(() => import('./CodeHighlight'))");
+    const offenders = Object.entries(files)
+      .filter(([path]) => !/\/CodeHighlight\.tsx$/.test(path))
+      .filter(([, source]) => /from\s+'[^']*CodeHighlight'/.test(source))
+      .map(([path]) => path);
+    expect(offenders).toEqual([]);
+  });
+
   it('no other module imports the editor or the terminal statically', () => {
     const offenders = Object.entries(files)
       .filter(([path]) => !/\/(CodeEditor|XTerm)\.tsx$/.test(path))

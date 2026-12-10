@@ -16,26 +16,28 @@ type Snapshot = import('../persist').ProfileSnapshot;
 
 const fakeDb = (): Db => {
   const rows = new Map<string, unknown>();
-  const key = (store: string) => `k:${store}`;
+  const key = (store: string, k?: unknown) => `${store}:${String(k ?? 'k')}`;
   return {
-    async get(store) {
-      return rows.get(key(store));
+    async get(store, k) {
+      return rows.get(key(store, k));
     },
-    async put(store, value) {
-      rows.set(key(store), value);
+    async put(store, value, k) {
+      rows.set(key(store, k), value);
       return value;
     },
-    async delete(store) {
-      rows.delete(key(store));
+    async delete(store, k) {
+      rows.delete(key(store, k));
     },
     async getAll(store) {
-      return rows.has(key(store)) ? [rows.get(key(store))] : [];
+      return [...rows.entries()]
+        .filter(([id]) => id.startsWith(`${store}:`))
+        .map(([, value]) => value);
     },
     async getAllFromIndex() {
       return [];
     },
     async clear(store) {
-      rows.delete(key(store));
+      for (const id of [...rows.keys()]) if (id.startsWith(`${store}:`)) rows.delete(id);
     },
   };
 };
